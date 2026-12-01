@@ -1,0 +1,254 @@
+name: Fork Linux x64 CI and artifact
+
+on:
+  push:
+    branches:
+      - fork/v2.5.0-prune-and-preview
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out fork branch with tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify Cargo manifests match upstream v2.5.0
+        run: |
+          git diff --exit-code 0b117cbac91be486e5a966c6106fd15f2573d0ea -- Cargo.toml Cargo.lock
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
+          rustup default 1.97.1
+          rustc --version
+          cargo --version
+
+      - name: Format, clippy, unit, and integration checks
+        run: |
+          cargo fmt --check
+          cargo test --locked -p ctx-history-archive --lib
+          cargo test --locked -p ctx-cli-presentation --lib archive_export
+          cargo test --locked -p ctx --test hosted_history_archive
+          cargo clippy --locked -p ctx-history-archive -p ctx-cli-presentation -p ctx --tests -- -D warnings
+          bash scripts/check-docs.sh
+          python3 scripts/check-public-control-surface.py
+
+      - name: Build stamped release binary for Linux x64
+        run: |
+          export CTX_RELEASE_BUILD_TARGET="x86_64-unknown-linux-gnu"
+          export CTX_RELEASE_BUILD_SOURCE_COMMIT="${GITHUB_SHA}"
+          export CTX_RELEASE_BUILD_CARGO_LOCK_SHA256="$(sha256sum Cargo.lock | awk '{print $1}')"
+          cargo build --release --locked -p ctx --bin ctx
+          ./target/release/ctx --version
+          ./target/release/ctx _release-build-identity
+          ldd ./target/release/ctx
+
+      - name: Smoke test release binary (preview pagination, chunk export, and archive prune)
+        run: |
+          python3 - "$(pwd)/target/release/ctx" <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          ctx_bin = sys.argv[1]
+
+          with tempfile.TemporaryDirectory() as raw_tmp:
+              tmp = Path(raw_tmp)
+              for child in ("home", "config", "cache", "state", "runtime", "tmp"):
+                  p = tmp / child
+                  p.mkdir(parents=True, exist_ok=True)
+              os.chmod(tmp / "runtime", 0o700)
+
+              def run_json(root: Path, *args: str) -> dict:
+                  env = {
+                      "PATH": "/usr/bin:/bin",
+                      "HOME": str(tmp / "home"),
+                      "XDG_CONFIG_HOME": str(tmp / "config"),
+                      "XDG_CACHE_HOME": str(tmp / "cache"),
+                      "XDG_DATA_HOME": str(tmp / "state"),
+                      "XDG_STATE_HOME": str(tmp / "state"),
+                      "XDG_RUNTIME_DIR": str(tmp / "runtime"),
+                      "CTX_RUNTIME_DIR": str(tmp / "runtime"),
+                      "TMPDIR": str(tmp / "tmp"),
+                      "CTX_DATA_ROOT": str(root),
+                  }
+                  out = subprocess.check_output(
+                      [ctx_bin, *args, "--format=json"], env=env, text=True
+                  )
+                  return json.loads(out)
+
+              # 1. Seed 4 synthetic sessions and test paginated preview + exact chunk export/restore.
+              src_pi = tmp / "pi-sessions"
+              src_pi.mkdir()
+              for i in range(1, 5):
+                  pad = "x" * (i * 400)
+                  lines = [
+                      json.dumps({
+                          "type": "session",
+                          "version": 3,
+                          "id": f"synth-pi-{i}",
+                          "timestamp": f"2026-11-01T10:0{i}:00.000Z",
+                          "cwd": f"/tmp/synth/project-{i}",
+                      }),
+                      json.dumps({
+                          "type": "message",
+                          "id": f"m-{i}-1",
+                          "parentId": None,
+                          "timestamp": f"2026-11-01T10:0{i}:01.000Z",
+                          "message": {"role": "user", "content": [{"type": "text", "text": f"Prompt {i} {pad}"}]},
+                      }),
+                      json.dumps({
+                          "type": "message",
+                          "id": f"m-{i}-2",
+                          "parentId": f"m-{i}-1",
+                          "timestamp": f"2026-11-01T10:0{i}:02.000Z",
+                          "message": {"role": "assistant", "content": [{"type": "text", "text": f"Reply {i}"}]},
+                      }),
+                  ]
+                  (src_pi / f"session-{i}.jsonl").write_text("\n".join(lines) + "\n")
+
+              native_root = tmp / "native-root"
+              native_root.mkdir()
+              run_json(native_root, "import", "--provider", "pi", "--path", str(src_pi))
+
+              convs = []
+              after = None
+              agg_bytes = None
+              pages = 0
+              while True:
+                  args = ["archive", "export", "--origin", "synth-host", "--preview", "--limit", "2"]
+                  if after is not None:
+                      args += ["--after", after]
+                  res = run_json(native_root, *args)
+                  sel = res["selection"]
+                  pages += 1
+                  assert sel["selected_conversations"] == 4, sel
+                  if agg_bytes is None:
+                      agg_bytes = sel["member_bytes"]
+                  else:
+                      assert sel["member_bytes"] == agg_bytes
+                  convs.extend(sel["conversations"])
+                  after = sel.get("next_after")
+                  if after is None:
+                      break
+
+              assert pages == 2 and len(convs) == 4
+              assert sum(c["member_bytes"] for c in convs) == agg_bytes
+
+              chunk_dir = tmp / "chunk-0"
+              chunk_convs = convs[:2]
+              cmd = ["archive", "export", "--origin", "synth-host", "--output", str(chunk_dir)]
+              for c in chunk_convs:
+                  cmd += ["--source", c["core_source_digest"], "--session", c["core_session_digest"]]
+              run_json(native_root, *cmd)
+              run_json(native_root, "archive", "verify", str(chunk_dir))
+              inv = [json.loads(line) for line in (chunk_dir / "inventory.jsonl").read_text().splitlines()]
+              assert sum(m["bytes"] for m in inv) == sum(c["member_bytes"] for c in chunk_convs)
+
+              restored_root = tmp / "restored-root"
+              run_json(restored_root, "archive", "restore", str(chunk_dir))
+              rprev = run_json(restored_root, "archive", "export", "--origin", "synth-host", "--preview")
+              assert rprev["selection"]["selected_conversations"] == 2
+              assert rprev["selection"]["member_bytes"] == sum(m["bytes"] for m in inv)
+
+              # 2. Test superseded archive pruning across 3 append revisions on a fresh archive-owned root.
+              grow_pi = tmp / "grow-pi"
+              grow_pi.mkdir()
+              grow_file = grow_pi / "growing.jsonl"
+              prune_root = tmp / "prune-root"
+              prev_member = None
+              for rev in (1, 2, 3):
+                  grow_lines = [
+                      json.dumps({
+                          "type": "session",
+                          "version": 3,
+                          "id": "grow-1",
+                          "timestamp": "2026-11-02T10:00:00.000Z",
+                          "cwd": "/tmp/synth/grow",
+                      })
+                  ]
+                  for step in range(1, rev + 1):
+                      grow_lines.append(json.dumps({
+                          "type": "message",
+                          "id": f"g-{step}",
+                          "parentId": None if step == 1 else f"g-{step - 1}",
+                          "timestamp": f"2026-11-02T10:00:0{step}.000Z",
+                          "message": {"role": "user", "content": [{"type": "text", "text": f"Revision {step}"}]},
+                      }))
+                  grow_file.write_text("\n".join(grow_lines) + "\n")
+                  rev_native = tmp / f"grow-native-{rev}"
+                  rev_native.mkdir()
+                  run_json(rev_native, "import", "--provider", "pi", "--path", str(grow_pi))
+                  rev_arch = tmp / f"grow-archive-{rev}"
+                  run_json(rev_native, "archive", "export", "--origin", "synth-grow", "--output", str(rev_arch))
+                  rev_inv = [json.loads(line) for line in (rev_arch / "inventory.jsonl").read_text().splitlines()]
+                  assert len(rev_inv) == 1
+                  restore_args = ["archive", "restore", str(rev_arch)]
+                  if prev_member is not None:
+                      pred_file = tmp / f"pred-{rev}.json"
+                      pred_file.write_text(json.dumps({prev_member["path"]: prev_member["sha256"]}))
+                      restore_args += ["--expected-predecessors", str(pred_file)]
+                  run_json(prune_root, *restore_args)
+                  prev_member = rev_inv[0]
+
+              p_preview = run_json(prune_root, "archive", "prune")["receipt"]
+              assert p_preview["eligible_snapshots"] == 1 and p_preview["reclaimed_snapshots"] == 0, p_preview
+              p_apply = run_json(prune_root, "archive", "prune", "--apply")["receipt"]
+              assert p_apply["reclaimed_snapshots"] == 1 and p_apply["reclaimed_bytes"] == p_preview["eligible_bytes"], p_apply
+              p_again = run_json(prune_root, "archive", "prune", "--apply")["receipt"]
+              assert p_again["reclaimed_snapshots"] == 0, p_again
+
+              # Post-prune archive-owned preview and re-export still agree bit-for-bit.
+              post_prev = run_json(prune_root, "archive", "export", "--origin", "synth-grow", "--preview")["selection"]
+              assert post_prev["selected_conversations"] == 1
+              assert post_prev["member_bytes"] == prev_member["bytes"]
+              post_reexport = tmp / "post-prune-reexport"
+              one = post_prev["conversations"][0]
+              run_json(
+                  prune_root,
+                  "archive", "export", "--origin", "synth-grow",
+                  "--source", one["core_source_digest"],
+                  "--session", one["core_session_digest"],
+                  "--output", str(post_reexport),
+              )
+              run_json(prune_root, "archive", "verify", str(post_reexport))
+              post_inv = [json.loads(line) for line in (post_reexport / "inventory.jsonl").read_text().splitlines()]
+              assert len(post_inv) == 1 and post_inv[0]["bytes"] == one["member_bytes"]
+              print("COMBINED RELEASE SMOKE OK")
+          PY
+
+      - name: Assemble release bundle and verify checksums
+        run: |
+          mkdir -p dist
+          install -m 0755 target/release/ctx dist/ctx-linux-x64
+          install -m 0644 LICENSE dist/LICENSE
+          curl -fsSL \
+            "https://github.com/ctxrs/ctx/releases/download/v2.5.0/ctx-linux-x64.third-party-notices.txt" \
+            -o dist/ctx-linux-x64.third-party-notices.txt
+          printf '%s  %s\n' \
+            "35fd160260c10d9188941b0ddcc091113f2f795231e994f3d4292f2d3ba8ee73" \
+            "dist/ctx-linux-x64.third-party-notices.txt" | sha256sum -c -
+          (
+            cd dist
+            sha256sum ctx-linux-x64 ctx-linux-x64.third-party-notices.txt > SHA256SUMS
+            sha256sum -c SHA256SUMS
+            cat SHA256SUMS
+          )
+
+      - name: Upload Linux x64 release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctx-linux-x64-release-bundle
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
