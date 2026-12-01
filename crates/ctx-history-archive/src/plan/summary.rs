@@ -39,9 +39,12 @@ pub struct ExportPreview {
     pub until_unix_ms: Option<i64>,
     pub selection_complete: bool,
     pub selected_conversations: u64,
+    pub member_bytes: u64,
     pub scope: ScopeCounts,
     pub conversations: Vec<ConversationPreview>,
     pub conversations_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -53,6 +56,9 @@ pub struct WorkspaceValue {
 #[derive(Debug, Clone, Serialize)]
 pub struct ConversationPreview {
     pub ctx_session_id: String,
+    pub core_session_digest: String,
+    pub core_source_digest: String,
+    pub member_bytes: u64,
     pub provider: String,
     pub provider_session_id: Option<String>,
     pub first_occurred_at_unix_ms: Option<i64>,
@@ -64,11 +70,19 @@ pub struct ConversationPreview {
 }
 
 impl ConversationPreview {
-    pub(super) fn new(session: StableEntityId, matched_records: u64) -> Self {
+    pub(super) fn new(
+        session: StableEntityId,
+        core_session_digest: String,
+        core_source_digest: String,
+        matched_records: u64,
+    ) -> Self {
         let ctx_session_id = session.as_uuid().to_string();
         Self {
             show_session_command: format!("ctx show session {ctx_session_id} --mode log"),
             ctx_session_id,
+            core_session_digest,
+            core_source_digest,
+            member_bytes: 0,
             provider: String::new(),
             provider_session_id: None,
             first_occurred_at_unix_ms: None,

@@ -400,3 +400,285 @@ fn invalid_or_incomplete_filters_fail_without_publishing() {
         assert!(!sandbox.path("invalid").exists());
     }
 }
+
+#[test]
+fn preview_exposes_digests_and_exact_member_bytes_for_native_and_restored_roots() {
+    use ctx_history_core::{
+        ProviderNativeCopyProof, ProviderNativeEventCopy, ProviderNativeSessionRelationship,
+    };
+
+    let source = Sandbox::new();
+    seed_history_with(&source, |template| {
+        let make = |session: &str, sequence: u64, time: i64| {
+            let mut record = template.clone();
+            let session_key =
+                NativeSessionKey::native_id("session", TypedKey::utf8(session).unwrap()).unwrap();
+            record.session_id = derive_session_id(SessionIdentityInput {
+                source: &record.source,
+                logical_session_kind: "thread",
+                native_session_key: &session_key,
+            })
+            .unwrap();
+            let event_key =
+                NativeItemKey::native_id("message", TypedKey::utf8(sequence.to_string()).unwrap())
+                    .unwrap();
+            record.event_id = derive_event_id(EventIdentityInput {
+                source: &record.source,
+                session_id: record.session_id,
+                logical_item_kind: "message",
+                native_item_key: &event_key,
+                subrecord_selector: None,
+            })
+            .unwrap();
+            record.event_sequence = sequence;
+            record.provider_session_id = Some(session.into());
+            record.occurred_at_unix_ms = Some(time);
+            record
+        };
+        let parent = make("parent", 1, 100);
+        let mut child = make("child", 2, 200);
+        child.parent_session_id = Some(parent.session_id);
+        child.root_session_id = Some(parent.session_id);
+        child.session_relationship = Some(ProviderNativeSessionRelationship::Delegated);
+        child.event_copy = Some(ProviderNativeEventCopy {
+            ancestor_session_id: parent.session_id,
+            ancestor_event_id: parent.event_id,
+            proof: ProviderNativeCopyProof::NativeCopiedFromField,
+        });
+        vec![parent, child]
+    });
+
+    let preview = success(source.command().args([
+        "archive",
+        "export",
+        "--origin",
+        "synthetic-laptop",
+        "--preview",
+        "--format=json",
+    ]));
+    let selection = &preview["selection"];
+    assert_eq!(selection["selected_conversations"], 2);
+    assert_eq!(selection["conversations_truncated"], false);
+    assert!(selection.get("next_after").is_none());
+
+    let full = source.path("full");
+    success(
+        source
+            .command()
+            .args([
+                "archive",
+                "export",
+                "--origin",
+                "synthetic-laptop",
+                "--format=json",
+                "--output",
+            ])
+            .arg(&full),
+    );
+    let inventory: Vec<serde_json::Value> = std::fs::read_to_string(full.join("inventory.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let total_member_bytes: u64 = inventory
+        .iter()
+        .map(|entry| entry["bytes"].as_u64().unwrap())
+        .sum();
+    assert_eq!(selection["member_bytes"], total_member_bytes);
+
+    let conversations = selection["conversations"].as_array().unwrap();
+    assert_eq!(conversations.len(), 2);
+    for (index, conversation) in conversations.iter().enumerate() {
+        let session_digest = conversation["core_session_digest"].as_str().unwrap();
+        let source_digest = conversation["core_source_digest"].as_str().unwrap();
+        let member_bytes = conversation["member_bytes"].as_u64().unwrap();
+        assert_eq!(session_digest.len(), 64);
+        assert_eq!(source_digest.len(), 64);
+        let single = source.path(&format!("single-native-{index}"));
+        let exported = success(
+            source
+                .command()
+                .args([
+                    "archive",
+                    "export",
+                    "--origin",
+                    "synthetic-laptop",
+                    "--session",
+                    session_digest,
+                    "--source",
+                    source_digest,
+                    "--format=json",
+                    "--output",
+                ])
+                .arg(&single),
+        );
+        assert_eq!(exported["manifest"]["members"], 1);
+        let entry: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(single.join("inventory.jsonl")).unwrap())
+                .unwrap();
+        assert_eq!(entry["bytes"].as_u64().unwrap(), member_bytes);
+        success(
+            source
+                .command()
+                .args(["archive", "verify", "--format=json"])
+                .arg(&single),
+        );
+    }
+
+    let destination = Sandbox::new();
+    success(
+        destination
+            .command()
+            .args(["archive", "restore", "--format=json"])
+            .arg(&full),
+    );
+    let restored_preview = success(destination.command().args([
+        "archive",
+        "export",
+        "--origin",
+        "synthetic-laptop",
+        "--preview",
+        "--format=json",
+    ]));
+    let restored_selection = &restored_preview["selection"];
+    assert_eq!(restored_selection["selected_conversations"], 2);
+    assert_eq!(restored_selection["member_bytes"], total_member_bytes);
+    for (index, conversation) in restored_selection["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let session_digest = conversation["core_session_digest"].as_str().unwrap();
+        let source_digest = conversation["core_source_digest"].as_str().unwrap();
+        let member_bytes = conversation["member_bytes"].as_u64().unwrap();
+        let single = destination.path(&format!("single-restored-{index}"));
+        let exported = success(
+            destination
+                .command()
+                .args([
+                    "archive",
+                    "export",
+                    "--origin",
+                    "synthetic-laptop",
+                    "--session",
+                    session_digest,
+                    "--source",
+                    source_digest,
+                    "--format=json",
+                    "--output",
+                ])
+                .arg(&single),
+        );
+        assert_eq!(exported["manifest"]["members"], 1);
+        let entry: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(single.join("inventory.jsonl")).unwrap())
+                .unwrap();
+        assert_eq!(entry["bytes"].as_u64().unwrap(), member_bytes);
+    }
+}
+
+#[test]
+fn preview_pagination_enumerates_all_sessions_and_rejects_invalid_flags() {
+    let source = Sandbox::new();
+    seed_selection_records(
+        &source,
+        (0..5).map(|i| (format!("session-{i}"), Some(100 + i), "alpha".into())),
+    );
+
+    let mut collected = Vec::new();
+    let mut summed_bytes = 0_u64;
+    let mut expected_total_bytes = None;
+    let mut after: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let mut command = source.command();
+        command.args([
+            "archive",
+            "export",
+            "--origin",
+            "synthetic-laptop",
+            "--preview",
+            "--limit",
+            "2",
+            "--format=json",
+        ]);
+        if let Some(cursor) = &after {
+            command.args(["--after", cursor]);
+        }
+        let page = success(&mut command);
+        assert_eq!(page["status"], "preview");
+        let selection = &page["selection"];
+        assert_eq!(selection["selected_conversations"], 5);
+        assert_eq!(selection["conversations_truncated"], true);
+        let total = selection["member_bytes"].as_u64().unwrap();
+        match expected_total_bytes {
+            None => expected_total_bytes = Some(total),
+            Some(prev) => assert_eq!(total, prev),
+        }
+        for conversation in selection["conversations"].as_array().unwrap() {
+            let digest = conversation["core_session_digest"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            if let Some(prev) = collected.last() {
+                assert!(prev < &digest);
+            }
+            collected.push(digest);
+            summed_bytes += conversation["member_bytes"].as_u64().unwrap();
+        }
+        pages += 1;
+        after = selection
+            .get("next_after")
+            .and_then(|value| value.as_str())
+            .map(str::to_owned);
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(pages, 3);
+    assert_eq!(collected.len(), 5);
+    assert_eq!(Some(summed_bytes), expected_total_bytes);
+
+    let digest_arg = collected[0].clone();
+    for bad_args in [
+        vec![
+            "--origin",
+            "synthetic-laptop",
+            "--limit",
+            "2",
+            "--output",
+            "unused-limit",
+        ],
+        vec![
+            "--origin",
+            "synthetic-laptop",
+            "--after",
+            &digest_arg,
+            "--output",
+            "unused-after",
+        ],
+        vec!["--origin", "synthetic-laptop", "--preview", "--limit", "0"],
+        vec![
+            "--origin",
+            "synthetic-laptop",
+            "--preview",
+            "--limit",
+            "1001",
+        ],
+        vec![
+            "--origin",
+            "synthetic-laptop",
+            "--preview",
+            "--after",
+            "00000000-0000-0000-0000-000000000000",
+        ],
+    ] {
+        source
+            .command()
+            .args(["archive", "export"])
+            .args(bad_args)
+            .assert()
+            .failure();
+    }
+}

@@ -129,11 +129,15 @@ before identical retained original members from multiple namespaces coalesce
 on export.
 
 `--preview` creates no archive and needs no `--output`. Add `--format=json` for
-structured scope information. An empty selection explicitly reports no matching
-conversations and creates no archive. An interrupted or incomplete traversal
-fails without publishing an archive. At most 100 conversations and eight distinct
-workspace values per displayed conversation are shown; display truncation does
-not truncate selection or counts.
+structured scope information, including each selected conversation's
+`core_session_digest`, `core_source_digest`, and exact serialized `member_bytes`.
+An empty selection explicitly reports no matching conversations and creates no
+archive. An interrupted or incomplete traversal fails without publishing an
+archive. By default at most 100 conversations and eight distinct workspace
+values per displayed conversation are shown; display truncation does not
+truncate selection, scope counts, or aggregate `member_bytes`. With `--preview`,
+pass `--limit` (1 to 1000) and follow `next_after` with `--after DIGEST` to
+read subsequent pages in deterministic `core_session_digest` order.
 
 Each invocation pins one generation through selection and export. Separate
 preview and export invocations recompute from their own reported generations, so

@@ -232,3 +232,191 @@ fn mixed_origin_selection_preserves_declared_identity() {
         archive_records(&temp.path().join("a"))
     );
 }
+
+#[test]
+fn preview_exposes_core_digests_and_exact_member_bytes_on_native_and_restored_roots() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("native");
+    let parent = event("parent", 1, Some(150), Some("/workspace/alpha"));
+    let mut child = event("child", 2, Some(160), Some("/workspace/alpha"));
+    child.parent_session_id = Some(parent.session_id);
+    child.root_session_id = Some(parent.session_id);
+    child.session_relationship = Some(ProviderNativeSessionRelationship::Delegated);
+    child.event_copy = Some(ProviderNativeEventCopy {
+        ancestor_session_id: parent.session_id,
+        ancestor_event_id: parent.event_id,
+        proof: ProviderNativeCopyProof::NativeCopiedFromField,
+    });
+    let records = vec![parent.clone(), child.clone()];
+    publish(&root.join("search/lexical"), &records, 1);
+
+    let all = CoreEventRangeSelection::all(CoreEventRangeFilters::default()).unwrap();
+    let plan = plan_export(&root, identity(), &Selection::default(), &all).unwrap();
+    let preview = plan.preview();
+    assert_eq!(preview.selected_conversations, 2);
+    assert_eq!(preview.conversations.len(), 2);
+    assert!(!preview.conversations_truncated);
+    assert!(preview.next_after.is_none());
+
+    let full_archive = temp.path().join("full");
+    plan.export(&full_archive).unwrap();
+    let exported = members(&full_archive);
+    assert_eq!(exported.len(), 2);
+    let expected_total_bytes: u64 = exported.iter().map(|m| m.bytes).sum();
+    assert_eq!(preview.member_bytes, expected_total_bytes);
+
+    for (index, conversation) in preview.conversations.iter().enumerate() {
+        let member = exported
+            .iter()
+            .find(|m| hex(&m.session_id.digest()) == conversation.core_session_digest)
+            .expect("preview digest must match exported member session digest");
+        assert_eq!(
+            conversation.core_source_digest,
+            hex(&member.source.identity().digest())
+        );
+        assert_eq!(conversation.member_bytes, member.bytes);
+        let single_archive = temp.path().join(format!("single-native-{index}"));
+        let selection = Selection {
+            sources: [conversation.core_source_digest.clone()].into(),
+            sessions: [conversation.core_session_digest.clone()].into(),
+        };
+        let receipt = export_data_root(&root, &single_archive, identity(), &selection).unwrap();
+        assert_eq!(receipt.manifest.members, 1);
+        let single_members = members(&single_archive);
+        assert_eq!(single_members.len(), 1);
+        assert_eq!(single_members[0].bytes, conversation.member_bytes);
+        assert_eq!(single_members[0].sha256, member.sha256);
+    }
+
+    let restored = temp.path().join("restored");
+    restore(&full_archive, &restored, &options()).unwrap();
+    let restored_plan = plan_export(&restored, identity(), &Selection::default(), &all).unwrap();
+    let restored_preview = restored_plan.preview();
+    assert_eq!(restored_preview.selected_conversations, 2);
+    assert_eq!(restored_preview.member_bytes, expected_total_bytes);
+    for (index, conversation) in restored_preview.conversations.iter().enumerate() {
+        let single_reexport = temp.path().join(format!("single-restored-{index}"));
+        let selection = Selection {
+            sources: [conversation.core_source_digest.clone()].into(),
+            sessions: [conversation.core_session_digest.clone()].into(),
+        };
+        let receipt =
+            export_data_root(&restored, &single_reexport, identity(), &selection).unwrap();
+        assert_eq!(receipt.manifest.members, 1);
+        let reexported_members = members(&single_reexport);
+        assert_eq!(reexported_members.len(), 1);
+        assert_eq!(reexported_members[0].bytes, conversation.member_bytes);
+        let original = exported
+            .iter()
+            .find(|m| m.path == reexported_members[0].path)
+            .expect("reexported original member must match initial export");
+        assert_eq!(conversation.member_bytes, original.bytes);
+        assert_eq!(reexported_members[0].sha256, original.sha256);
+    }
+}
+
+#[test]
+fn preview_pagination_covers_selection_beyond_default_limit_and_validates_options() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("root");
+    let events: Vec<_> = (0..105)
+        .map(|i| {
+            event(
+                &format!("session-{i:03}"),
+                i + 1,
+                Some(150),
+                Some("/workspace/alpha"),
+            )
+        })
+        .collect();
+    publish(&root.join("search/lexical"), &events, 1);
+    let all = CoreEventRangeSelection::all(CoreEventRangeFilters::default()).unwrap();
+
+    for invalid_options in [
+        PreviewOptions {
+            limit: 0,
+            after: None,
+        },
+        PreviewOptions {
+            limit: MAX_PREVIEW_CONVERSATIONS + 1,
+            after: None,
+        },
+        PreviewOptions {
+            limit: 10,
+            after: Some("not-a-digest".into()),
+        },
+    ] {
+        assert!(plan_export_with_options(
+            &root,
+            identity(),
+            &Selection::default(),
+            &all,
+            &invalid_options,
+        )
+        .is_err());
+    }
+
+    let mut seen_digests = Vec::new();
+    let mut sum_page_bytes = 0_u64;
+    let mut expected_total_bytes = None;
+    let mut after = None;
+    let mut page_sizes = Vec::new();
+    loop {
+        let plan = plan_export_with_options(
+            &root,
+            identity(),
+            &Selection::default(),
+            &all,
+            &PreviewOptions {
+                limit: 40,
+                after: after.clone(),
+            },
+        )
+        .unwrap();
+        let preview = plan.preview();
+        assert!(preview.selection_complete);
+        assert_eq!(preview.selected_conversations, 105);
+        assert!(preview.conversations_truncated);
+        match expected_total_bytes {
+            None => expected_total_bytes = Some(preview.member_bytes),
+            Some(total) => assert_eq!(preview.member_bytes, total),
+        }
+        page_sizes.push(preview.conversations.len());
+        for conversation in &preview.conversations {
+            if let Some(prev) = seen_digests.last() {
+                assert!(prev < &conversation.core_session_digest);
+            }
+            seen_digests.push(conversation.core_session_digest.clone());
+            sum_page_bytes += conversation.member_bytes;
+        }
+        if let Some(next) = &preview.next_after {
+            assert_eq!(
+                Some(next),
+                preview.conversations.last().map(|c| &c.core_session_digest)
+            );
+            after = Some(next.clone());
+        } else {
+            break;
+        }
+    }
+    assert_eq!(page_sizes, vec![40, 40, 25]);
+    assert_eq!(seen_digests.len(), 105);
+    assert_eq!(Some(sum_page_bytes), expected_total_bytes);
+
+    // Asking strictly after the final digest returns an empty page with no next_after.
+    let past_end = plan_export_with_options(
+        &root,
+        identity(),
+        &Selection::default(),
+        &all,
+        &PreviewOptions {
+            limit: 40,
+            after: seen_digests.last().cloned(),
+        },
+    )
+    .unwrap();
+    assert_eq!(past_end.preview().selected_conversations, 105);
+    assert!(past_end.preview().conversations.is_empty());
+    assert!(past_end.preview().next_after.is_none());
+    assert!(past_end.preview().conversations_truncated);
+}

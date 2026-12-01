@@ -1632,27 +1632,35 @@ does not return a successful partial plan or become an unrestricted export.
 `selection` contains the pinned `generation_id`, creator-supplied `identity` and
 `excluded_identities`, `label_authority: "archive_creator"`, normalized `workspace`,
 `since_unix_ms`, `until_unix_ms`,
-`selection_complete`, `selected_conversations`, aggregate `scope`, bounded
-`conversations`, and `conversations_truncated`. Time bounds are inclusive/exclusive.
-Each invocation selects against its own generation; a previous preview does not
-lock a later export.
+`selection_complete`, `selected_conversations`, aggregate `member_bytes`,
+aggregate `scope`, bounded `conversations`, `conversations_truncated`, and
+optional `next_after`. Time bounds are inclusive/exclusive. Each invocation
+selects against its own generation; a previous preview does not lock a later
+export.
 
-Each conversation includes `ctx_session_id`, provider identity, an inspection
-command, its full observed timestamp span, scope counts, and workspace evidence.
-Scope counts cover matched and retained records, records before/at-or-after the
-time bounds, untimed records, records without workspace metadata, records without
-a matching workspace value, and records containing other workspace values. An
-event with both matching and other workspace values contributes to the latter
-count. Missing time or workspace metadata remains unknown. With no workspace
-filter, all observed workspace values match.
+Each conversation includes `ctx_session_id`, `core_session_digest` (accepted by
+`archive export --session`), `core_source_digest` (accepted by
+`archive export --source`), exact `member_bytes` (the serialized
+`members/<hash>.jsonl` byte length written on export), provider identity, an
+inspection command, its full observed timestamp span, scope counts, and
+workspace evidence. Scope counts cover matched and retained records, records
+before/at-or-after the time bounds, untimed records, records without workspace
+metadata, records without a matching workspace value, and records containing
+other workspace values. An event with both matching and other workspace values
+contributes to the latter count. Missing time or workspace metadata remains
+unknown. With no workspace filter, all observed workspace values match.
 
-Counts describe selected local conversations before identical original members
-from multiple import namespaces coalesce on export. Manifest counts describe the
-written archive. `conversations_truncated` and each conversation's
-`workspace_values_truncated` describe presentation only: at most 100 conversations
-and eight distinct workspace values per displayed conversation. A successful
-plan always has `selection_complete: true`; all selected conversations are exported
-regardless of presentation limits.
+Counts and `member_bytes` describe selected local conversations before identical
+original members from multiple import namespaces coalesce on export. Manifest
+counts describe the written archive. `conversations_truncated`, `next_after`,
+and each conversation's `workspace_values_truncated` describe presentation only:
+by default at most 100 conversations and eight distinct workspace values per
+displayed conversation. With `--preview`, `--limit` (1 to 1000) and `--after`
+(a full 64-character lowercase Core session digest) paginate `conversations` in
+ascending `core_session_digest` order while keeping `selected_conversations`,
+`member_bytes`, and `scope` complete across the full selection. A successful
+plan always has `selection_complete: true`; all selected conversations are
+exported regardless of presentation limits.
 
 ## ATIF v1.8 export
 

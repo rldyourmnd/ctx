@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use ctx_history_archive::{
-    ArchiveIdentity, CoreEventRangeFilters, ExportPreview, ScopeCounts, Selection,
+    ArchiveIdentity, CoreEventRangeFilters, ExportPreview, PreviewOptions, ScopeCounts, Selection,
+    DEFAULT_PREVIEW_CONVERSATIONS, MAX_PREVIEW_CONVERSATIONS,
 };
 use ctx_terminal::sanitize_untrusted_history_body_for_terminal;
 use serde_json::json;
@@ -24,6 +25,12 @@ pub struct ExportArgs {
     /// Preview matching whole conversations and scope without creating an archive.
     #[arg(long)]
     preview: bool,
+    /// Maximum conversations returned per preview page, from 1 to 1000 [default: 100].
+    #[arg(long, requires = "preview", value_parser = preview_limit)]
+    limit: Option<usize>,
+    /// Resume preview conversations strictly after this full Core session digest.
+    #[arg(long, requires = "preview", value_parser = digest)]
+    after: Option<String>,
     /// Substring of stored workspace/CWD/project metadata, not a semantic topic.
     #[arg(long)]
     workspace: Option<String>,
@@ -74,6 +81,10 @@ pub fn run(
         sessions: args.session.iter().cloned().collect(),
     };
     let filtered = args.workspace.is_some() || args.since.is_some() || args.until.is_some();
+    let preview_options = PreviewOptions {
+        limit: args.limit.unwrap_or(DEFAULT_PREVIEW_CONVERSATIONS),
+        after: args.after.clone(),
+    };
     let plan = if args.preview || filtered {
         let query = ctx_history_read_application::event_range_selection(
             args.since.as_deref(),
@@ -83,11 +94,12 @@ pub fn run(
                 ..CoreEventRangeFilters::default()
             },
         )?;
-        Some(ctx_history_archive::plan_export(
+        Some(ctx_history_archive::plan_export_with_options(
             root,
             identity.clone(),
             &explicit,
             &query,
+            &preview_options,
         )?)
     } else {
         None
@@ -185,6 +197,7 @@ fn preview_text(preview: &ExportPreview, context: &RenderContext) -> String {
         field("Until (exclusive)", &timestamp(Some(until), context));
     }
     field("Conversations", &preview.selected_conversations.to_string());
+    field("Member bytes", &preview.member_bytes.to_string());
     field(
         "Scope",
         "Counts describe local conversations before identical original members coalesce on export.",
@@ -215,6 +228,7 @@ fn preview_text(preview: &ExportPreview, context: &RenderContext) -> String {
             &[
                 Field::new("Conversation", &conversation.ctx_session_id)
                     .with_value_token(Token::Reference),
+                Field::new("Member bytes", &conversation.member_bytes.to_string()),
                 Field::new("Provider", &conversation.provider),
                 Field::new(
                     "Provider session",
@@ -265,7 +279,24 @@ fn preview_text(preview: &ExportPreview, context: &RenderContext) -> String {
         ));
     }
     if preview.conversations_truncated {
-        document.append(fields(context, &[Field::new("Display", "First 100 conversations shown. Selection is complete; export includes every selected conversation.")]));
+        document.append(fields(
+            context,
+            &[Field::new(
+                "Display",
+                &format!(
+                    "Showing {} of {} conversations. Selection is complete; export includes every selected conversation.",
+                    preview.conversations.len(),
+                    preview.selected_conversations
+                ),
+            )],
+        ));
+        if let Some(after) = &preview.next_after {
+            document.append(fields(
+                context,
+                &[Field::new("Next page", &format!("--after {after}"))
+                    .with_value_token(Token::Command)],
+            ));
+        }
     }
     document.render_plain()
 }
@@ -307,6 +338,18 @@ fn timestamp(value: Option<i64>, context: &RenderContext) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+pub fn preview_limit(value: &str) -> std::result::Result<usize, String> {
+    let parsed = value
+        .parse::<usize>()
+        .map_err(|err| format!("invalid limit: {err}"))?;
+    if !(1..=MAX_PREVIEW_CONVERSATIONS).contains(&parsed) {
+        return Err(format!(
+            "limit must be between 1 and {MAX_PREVIEW_CONVERSATIONS}, got {parsed}"
+        ));
+    }
+    Ok(parsed)
+}
+
 pub fn digest(value: &str) -> std::result::Result<String, String> {
     if value.len() == 64
         && value
@@ -323,10 +366,98 @@ pub fn digest(value: &str) -> std::result::Result<String, String> {
 mod tests {
     use super::*;
     use crate::ui::{display_width, ColorMode, StreamKind, TestContext};
+    use clap::Parser;
     use ctx_history_archive::{ConversationPreview, WorkspaceValue};
+
+    #[derive(Debug, Parser)]
+    struct TestCli {
+        #[command(flatten)]
+        args: ExportArgs,
+    }
+
+    #[test]
+    fn preview_pagination_flags_require_preview_and_validate_bounds() {
+        let valid_digest = "a".repeat(64);
+        let parsed = TestCli::try_parse_from([
+            "export",
+            "--origin",
+            "synthetic-laptop",
+            "--preview",
+            "--limit",
+            "500",
+            "--after",
+            &valid_digest,
+        ])
+        .unwrap()
+        .args;
+        assert!(parsed.preview);
+        assert_eq!(parsed.limit, Some(500));
+        assert_eq!(parsed.after.as_deref(), Some(valid_digest.as_str()));
+
+        let non_preview = TestCli::try_parse_from([
+            "export",
+            "--origin",
+            "synthetic-laptop",
+            "--output",
+            "/tmp/out",
+        ])
+        .unwrap()
+        .args;
+        assert!(!non_preview.preview);
+        assert_eq!(non_preview.limit, None);
+        assert_eq!(non_preview.after, None);
+
+        for invalid in [
+            vec![
+                "export",
+                "--origin",
+                "synthetic-laptop",
+                "--output",
+                "/tmp/out",
+                "--limit",
+                "10",
+            ],
+            vec![
+                "export",
+                "--origin",
+                "synthetic-laptop",
+                "--output",
+                "/tmp/out",
+                "--after",
+                &valid_digest,
+            ],
+            vec![
+                "export",
+                "--origin",
+                "synthetic-laptop",
+                "--preview",
+                "--limit",
+                "0",
+            ],
+            vec![
+                "export",
+                "--origin",
+                "synthetic-laptop",
+                "--preview",
+                "--limit",
+                "1001",
+            ],
+            vec![
+                "export",
+                "--origin",
+                "synthetic-laptop",
+                "--preview",
+                "--after",
+                "not-a-digest",
+            ],
+        ] {
+            assert!(TestCli::try_parse_from(invalid).is_err());
+        }
+    }
 
     #[test]
     fn preview_preserves_scope_and_escapes_metadata_at_terminal_widths() {
+        let next_digest = "b".repeat(64);
         let preview = ExportPreview {
             generation_id: "synthetic-generation".into(),
             identity: ArchiveIdentity {
@@ -342,6 +473,7 @@ mod tests {
             until_unix_ms: Some(200),
             selection_complete: true,
             selected_conversations: 1,
+            member_bytes: 2048,
             scope: ScopeCounts {
                 matched_records: 1,
                 retained_records: 3,
@@ -351,6 +483,9 @@ mod tests {
             },
             conversations: vec![ConversationPreview {
                 ctx_session_id: "synthetic-session".into(),
+                core_session_digest: "a".repeat(64),
+                core_source_digest: "c".repeat(64),
+                member_bytes: 2048,
                 provider: "synthetic".into(),
                 provider_session_id: Some("provider\u{001b}[31m\n\u{202e}café\u{202c}".into()),
                 first_occurred_at_unix_ms: Some(99),
@@ -370,7 +505,9 @@ mod tests {
                 show_session_command: "ctx show session synthetic-session --mode log".into(),
             }],
             conversations_truncated: true,
+            next_after: Some(next_digest.clone()),
         };
+        let next_page_command = format!("--after {next_digest}");
         for width in [32, 48, 80, 120] {
             let context = RenderContext::for_test(
                 TestContext::tty(StreamKind::Stdout, width).color(ColorMode::Never),
@@ -389,7 +526,8 @@ mod tests {
             for line in text.lines() {
                 assert!(
                     display_width(line) <= width
-                        || line.trim() == preview.conversations[0].show_session_command,
+                        || line.trim() == preview.conversations[0].show_session_command
+                        || line.trim() == next_page_command,
                     "width {width}: {line}"
                 );
             }
@@ -397,11 +535,25 @@ mod tests {
         let structured = selection_value(&preview).unwrap();
         assert_eq!(structured["identity"]["origin"], preview.identity.origin);
         assert_eq!(structured["identity"]["view"], preview.identity.view);
+        assert_eq!(structured["member_bytes"], 2048);
+        assert_eq!(structured["next_after"], next_digest);
         assert_eq!(
             structured["workspace"],
             preview.workspace.as_deref().unwrap()
         );
         let conversation = &preview.conversations[0];
+        assert_eq!(
+            structured["conversations"][0]["core_session_digest"],
+            conversation.core_session_digest
+        );
+        assert_eq!(
+            structured["conversations"][0]["core_source_digest"],
+            conversation.core_source_digest
+        );
+        assert_eq!(
+            structured["conversations"][0]["member_bytes"],
+            conversation.member_bytes
+        );
         assert_eq!(
             structured["conversations"][0]["provider_session_id"],
             conversation.provider_session_id.as_deref().unwrap()
