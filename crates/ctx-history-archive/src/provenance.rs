@@ -168,7 +168,11 @@ fn local_codex_logical_sessions(
                 return Ok(());
             }
             let source = certificate.observation().source();
-            if !crate::mapped_source(&binding, &member)?.exact_descriptor_eq(source) {
+            let provider =
+                (source.provider() == member.source.provider()).then(|| member.source.provider());
+            let expected =
+                crate::restore::source_for_session(&binding, member.session_id, provider)?;
+            if !expected.exact_descriptor_eq(source) {
                 return Ok(());
             }
             if member.sha256 != crate::hex(certificate.content_digest()) {
@@ -187,7 +191,10 @@ fn local_codex_logical_sessions(
                 resolved.insert(
                     source.identity().digest(),
                     (
-                        crate::mapped_session(&binding, portable)?,
+                        crate::restore::session_for_source(
+                            &crate::restore::source_for_session(&binding, portable, provider)?,
+                            portable,
+                        )?,
                         format == CODEX_ROLLOUT_FORMAT,
                     ),
                 );
