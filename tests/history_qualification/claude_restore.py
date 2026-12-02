@@ -56,7 +56,7 @@ def write(path, rows):
 
 def exercise(binary, mode):
     with tempfile.TemporaryDirectory(prefix="ctxc-", dir="/tmp") as name:
-        work = Path(name)
+        work = Path(name).resolve(strict=True)
         home = work / "home"
         env = {
             "PATH": os.defpath,

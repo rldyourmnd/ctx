@@ -455,7 +455,7 @@ def test(new, old, work):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ctxd-", dir="/tmp") as name:
-        work = Path(name)
+        work = Path(name).resolve(strict=True)
         old = work / "old"
         artifact(old)
         test(Path(sys.argv[1]).resolve(strict=True), old, work)

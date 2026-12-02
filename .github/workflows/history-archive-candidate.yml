@@ -29,20 +29,27 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       LZMA_API_STATIC: "1"
       MACOSX_DEPLOYMENT_TARGET: "13.0"
+      CTX_RELEASE_BUILD_SOURCE_COMMIT: 5ece2d4a99a44d327e733a2997c35f2f8ff01816
       CTX_RELEASE_BUILD_TARGET: ${{ matrix.triple }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Check out the candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 5ece2d4a99a44d327e733a2997c35f2f8ff01816
+          path: candidate-source
+          persist-credentials: false
       - name: Record source and build the native payload
         shell: bash
+        working-directory: candidate-source
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$CTX_RELEASE_BUILD_SOURCE_COMMIT"
           test -z "$(git status --porcelain --untracked-files=no)"
-          export CTX_RELEASE_BUILD_SOURCE_COMMIT="$GITHUB_SHA"
           CTX_RELEASE_BUILD_CARGO_LOCK_SHA256="$(shasum -a 256 Cargo.lock | cut -d ' ' -f1)"
           export CTX_RELEASE_BUILD_CARGO_LOCK_SHA256
           case "$PLATFORM:$(uname -s):$(uname -m)" in
@@ -75,15 +82,15 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
-          payload="dist/ctx-$PLATFORM"
+          payload="candidate-source/dist/ctx-$PLATFORM"
           python3 tests/history_qualification/pi_archive.py combined "$payload"
           python3 tests/history_qualification/claude_restore.py "$payload" combined
           python3 tests/history_qualification/codex_origins.py "$payload"
-          (cd dist && shasum -a 256 --check SHA256SUMS)
+          (cd candidate-source/dist && shasum -a 256 --check SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ctx-${{ matrix.platform }}-${{ github.sha }}
-          path: dist/
+          name: ctx-${{ matrix.platform }}-${{ env.CTX_RELEASE_BUILD_SOURCE_COMMIT }}
+          path: candidate-source/dist/
           if-no-files-found: error
           retention-days: 14
 

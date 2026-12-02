@@ -438,7 +438,7 @@ def fixture(binary, scratch, label):
 if __name__ == "__main__":
     label = sys.argv[1]
     with tempfile.TemporaryDirectory(prefix="ctxq-", dir="/tmp") as work:
-        scratch = Path(work)
+        scratch = Path(work).resolve(strict=True)
         executable = (
             artifact(label, scratch / "ctx")
             if label in ARTIFACTS
