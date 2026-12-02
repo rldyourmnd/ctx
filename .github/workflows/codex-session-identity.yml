@@ -21,7 +21,11 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - name: Check out the exact candidate
-        run: git switch --detach HEAD^
+        env:
+          CANDIDATE_COMMIT: 97e909f5ef5909c12041792ce9c0d9de3231937e
+        run: |
+          git fetch origin "$CANDIDATE_COMMIT"
+          git switch --detach "$CANDIDATE_COMMIT"
       - name: Verify the CLI and history suites
         run: |
           cargo fmt --all -- --check
