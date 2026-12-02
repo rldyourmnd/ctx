@@ -22,13 +22,13 @@ jobs:
           persist-credentials: false
       - name: Check out the exact candidate
         env:
-          CANDIDATE_COMMIT: 3e0467942f5ddd144457fa3a1eaabbf59b831545
+          CANDIDATE_COMMIT: 2cfb3873b6d2a8b63282713bb4970e819906a338
         run: |
           git fetch origin "$CANDIDATE_COMMIT"
           git switch --detach "$CANDIDATE_COMMIT"
       - name: Verify the CLI and history suites
         run: |
           cargo fmt --all -- --check
-          cargo test --locked -p ctx --test offline_default codex_dual_source
+          cargo test --locked -p ctx --test offline_default codex_
           cargo test --locked -p ctx --test hosted_history_archive
           cargo test --locked -p ctx-history-read-application -p ctx-history-archive --lib
