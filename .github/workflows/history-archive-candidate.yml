@@ -1,0 +1,101 @@
+name: History archive candidate
+
+on:
+  push:
+    branches:
+      - integration/history-archive
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x64
+            triple: x86_64-unknown-linux-gnu
+          - runner: macos-15
+            platform: macos-arm64
+            triple: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      LZMA_API_STATIC: "1"
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      CTX_RELEASE_BUILD_TARGET: ${{ matrix.triple }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Record source and build the native payload
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export CTX_RELEASE_BUILD_SOURCE_COMMIT="$GITHUB_SHA"
+          export CTX_RELEASE_BUILD_CARGO_LOCK_SHA256="$(shasum -a 256 Cargo.lock | cut -d ' ' -f1)"
+          rustc --version --verbose
+          cargo build --locked --release --target "$CTX_RELEASE_BUILD_TARGET" -p ctx --bin ctx
+          mkdir -p dist
+          payload="dist/ctx-$PLATFORM"
+          install -m 0755 "target/$CTX_RELEASE_BUILD_TARGET/release/ctx" "$payload"
+          test "$(wc -c < "$payload" | tr -d ' ')" -lt 268435456
+          "$payload" _release-build-identity > dist/build-identity.txt
+          printf '%s\n' \
+            "CTX_RELEASE_BUILD_SOURCE_COMMIT=$CTX_RELEASE_BUILD_SOURCE_COMMIT" \
+            "CTX_RELEASE_BUILD_CARGO_LOCK_SHA256=$CTX_RELEASE_BUILD_CARGO_LOCK_SHA256" \
+            "CTX_RELEASE_BUILD_TARGET=$CTX_RELEASE_BUILD_TARGET" | diff -u - dist/build-identity.txt
+          cp LICENSE dist/LICENSE
+          materials="$RUNNER_TEMP/ctx-license-materials"
+          python3 scripts/release/cargo-release-inventory.py --target "$CTX_RELEASE_BUILD_TARGET" \
+            --target-output dist/cargo-inventory.json \
+            --materials-output "$RUNNER_TEMP/ctx-license-materials.json" --material-root "$materials"
+          tar -czf dist/license-materials.tar.gz -C "$materials" .
+          (cd dist && shasum -a 256 "ctx-$PLATFORM" build-identity.txt LICENSE \
+            cargo-inventory.json license-materials.tar.gz > SHA256SUMS)
+      - name: Run independent native fixtures on the payload
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          payload="dist/ctx-$PLATFORM"
+          python3 tests/history_qualification/pi_archive.py combined "$payload"
+          python3 tests/history_qualification/claude_restore.py "$payload" combined
+          python3 tests/history_qualification/codex_origins.py "$payload"
+          (cd dist && shasum -a 256 --check SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ctx-${{ matrix.platform }}-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run combined upstream entry points
+        run: |
+          cargo fmt --all -- --check
+          git diff --check
+          cargo test --locked -p ctx --test hosted_history_archive
+          cargo test --locked -p ctx --test offline_default codex_dual_source
+          cargo test --locked -p ctx-history-capture-composition-qualification --test jsonl_publication claude_queue
