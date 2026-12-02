@@ -22,7 +22,7 @@ jobs:
           persist-credentials: false
       - name: Check out the exact candidate
         env:
-          CANDIDATE_COMMIT: ba2b8ba5970e4d2acaf83ca70334f0db846e5239
+          CANDIDATE_COMMIT: 3e0467942f5ddd144457fa3a1eaabbf59b831545
         run: |
           git fetch origin "$CANDIDATE_COMMIT"
           git switch --detach "$CANDIDATE_COMMIT"
@@ -30,4 +30,5 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo test --locked -p ctx --test offline_default codex_dual_source
+          cargo test --locked -p ctx --test hosted_history_archive
           cargo test --locked -p ctx-history-read-application -p ctx-history-archive --lib
