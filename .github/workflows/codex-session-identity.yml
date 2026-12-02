@@ -1,0 +1,29 @@
+name: Codex session identity checks
+
+on:
+  push:
+    branches:
+      - ci/codex-session-identity
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the exact candidate
+        run: git switch --detach HEAD^
+      - name: Verify the CLI and history suites
+        run: |
+          cargo fmt --all -- --check
+          cargo test --locked -p ctx --test offline_default codex_dual_source
+          cargo test --locked -p ctx-history-read-application -p ctx-history-archive --lib
