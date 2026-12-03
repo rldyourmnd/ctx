@@ -1,0 +1,33 @@
+name: Graph search terms
+
+on:
+  push:
+    branches:
+      - ci/graph-search-terms-v2.6.0
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CTX_BOOTSTRAP_BAZELISK: "1"
+      TOPIC_SOURCE: 2e6a09c8f00b0136071d0a9967981beb3741804e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2e6a09c8f00b0136071d0a9967981beb3741804e
+          persist-credentials: false
+      - name: Test the exact graph search source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TOPIC_SOURCE"
+          cargo fmt --all -- --check
+          git diff --check
+          scripts/bazelw run //:rust_crate_size_preflight -- --preflight "$PWD"
+          scripts/bazelw test --config=test \
+            //crates/ctx-graph-storage:unit_tests \
+            //crates/ctx-graph:cli_tests
