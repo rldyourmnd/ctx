@@ -14,11 +14,11 @@ jobs:
     timeout-minutes: 40
     env:
       CTX_BOOTSTRAP_BAZELISK: "1"
-      TOPIC_SOURCE: 2e6a09c8f00b0136071d0a9967981beb3741804e
+      TOPIC_SOURCE: 2b93411de1c399013bcab41b8a567bfa211a4a3b
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 2e6a09c8f00b0136071d0a9967981beb3741804e
+          ref: 2b93411de1c399013bcab41b8a567bfa211a4a3b
           persist-credentials: false
       - name: Test the exact graph search source
         shell: bash
@@ -26,6 +26,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$TOPIC_SOURCE"
           cargo fmt --all -- --check
+          cargo test --locked -p ctx-graph-storage --lib
           git diff --check
           scripts/bazelw run //:rust_crate_size_preflight -- --preflight "$PWD"
           scripts/bazelw test --config=test \
