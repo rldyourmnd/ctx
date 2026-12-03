@@ -19,6 +19,8 @@ jobs:
             source: 23603898e638f1f2698fa63bef40faa1d5f5d0d7
           - topic: archive-refresh
             source: 53bd889a2917277a6f33410445871fd7cabd2e2c
+          - topic: archive-batch
+            source: 1a4d13c163e45d27c78f8c1b8de404a877683fce
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -37,4 +39,6 @@ jobs:
           cargo fmt --all -- --check
           git diff --check
           scripts/bazelw run //:rust_crate_size_preflight -- --preflight "$PWD"
-          scripts/bazelw test //crates/ctx-cli:hosted_history_archive_tests --config=test
+          scripts/bazelw test --config=test \
+            //crates/ctx-cli:hosted_history_archive_tests \
+            //crates/ctx-history-archive:unit_tests
