@@ -3,7 +3,7 @@ name: History archive candidate
 on:
   push:
     branches:
-      - integration/history-archive
+      - ci/history-archive-v2.6.0-final
 
 permissions:
   contents: read
@@ -29,7 +29,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       LZMA_API_STATIC: "1"
       MACOSX_DEPLOYMENT_TARGET: "13.0"
-      CTX_RELEASE_BUILD_SOURCE_COMMIT: 5ece2d4a99a44d327e733a2997c35f2f8ff01816
+      CTX_RELEASE_BUILD_SOURCE_COMMIT: 353ca233f406a19fd3a59b14bf5554e62c6aba17
       CTX_RELEASE_BUILD_TARGET: ${{ matrix.triple }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -38,7 +38,7 @@ jobs:
       - name: Check out the candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 5ece2d4a99a44d327e733a2997c35f2f8ff01816
+          ref: 353ca233f406a19fd3a59b14bf5554e62c6aba17
           path: candidate-source
           persist-credentials: false
       - name: Record source and build the native payload
@@ -86,6 +86,7 @@ jobs:
           python3 tests/history_qualification/pi_archive.py combined "$payload"
           python3 tests/history_qualification/claude_restore.py "$payload" combined
           python3 tests/history_qualification/codex_origins.py "$payload"
+          python3 tests/history_qualification/archive_batch_and_graph.py "$payload"
           (cd candidate-source/dist && shasum -a 256 --check SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -104,6 +105,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: 353ca233f406a19fd3a59b14bf5554e62c6aba17
           persist-credentials: false
       - name: Run combined upstream entry points
         run: |
@@ -112,3 +114,5 @@ jobs:
           cargo test --locked -p ctx --test hosted_history_archive
           cargo test --locked -p ctx --test offline_default codex_dual_source
           cargo test --locked -p ctx-history-capture-composition-qualification --test jsonl_publication claude_queue
+          cargo test --locked -p ctx-history-archive
+          cargo test --locked -p ctx-graph-storage
