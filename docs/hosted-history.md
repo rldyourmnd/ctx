@@ -80,6 +80,21 @@ session IDs and can resolve links as further members arrive. To index the same
 history once under the trusted namespace, restore it into a new archive-owned
 root.
 
+Pass multiple archive directories to publish them in one Core generation:
+
+```sh
+ctx --data-root ./recovered-history archive restore ./first-snapshot ./second-snapshot
+```
+
+Each input keeps its own origin and view. The batch fails if two inputs map to
+the same source or if any member conflicts with the committed revision. The
+JSON result contains a `batch_receipt` with a common generation ID and one
+receipt per input. To supply `--expected-predecessors` on the CLI, restore
+one archive at a time.
+
+For a trusted batch, supply `--trusted-origin` separately for every authenticated
+origin present in the batch. A missing or unused origin makes the request fail.
+
 To preview or reclaim superseded owned archive payloads:
 
 ```sh

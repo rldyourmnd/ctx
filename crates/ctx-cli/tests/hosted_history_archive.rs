@@ -136,6 +136,48 @@ fn restore_blame_fixture(destination: &Sandbox, snapshot: &std::path::Path) -> s
 }
 
 #[test]
+fn archive_restore_accepts_multiple_snapshots_with_one_generation_receipt() {
+    let source = Sandbox::new();
+    seed_history(&source);
+    let snapshots = ["first-view", "second-view"].map(|view| {
+        let snapshot = source.path(view);
+        success(
+            source
+                .command()
+                .args([
+                    "archive",
+                    "export",
+                    "--origin",
+                    "synthetic-origin",
+                    "--view",
+                    view,
+                    "--output",
+                ])
+                .arg(&snapshot)
+                .arg("--format=json"),
+        );
+        snapshot
+    });
+    let destination = Sandbox::new();
+    let output = success(
+        destination
+            .command()
+            .args(["archive", "restore"])
+            .args(&snapshots)
+            .arg("--format=json"),
+    );
+    let batch = &output["batch_receipt"];
+    let receipts = batch["receipts"].as_array().unwrap();
+    assert_eq!(receipts.len(), 2);
+    let index = VerifiedIndex::open_pinned(destination.path("history/search/lexical")).unwrap();
+    assert_eq!(batch["generation_id"], index.generation_id());
+    assert!(receipts.iter().all(|receipt| {
+        receipt["generation_id"] == batch["generation_id"] && receipt["imported_members"] == 1
+    }));
+    assert_eq!(index.document_count(), 2);
+}
+
+#[test]
 fn export_verify_restore_roundtrip_retains_missing_time_and_structured_content() {
     let source = Sandbox::new();
     let expected = seed_history(&source);
@@ -742,6 +784,49 @@ fn trusted_restore_resolves_only_links_in_its_origin_and_view() {
     assert_eq!(related.len(), 1);
     assert_eq!(&related[0]["ctx_session_id"], child_id);
     assert_eq!(related[0]["text"], CHILD_TEXT);
+
+    let batch = Sandbox::new();
+    let restored = success(
+        batch
+            .command()
+            .args([
+                "archive",
+                "restore",
+                "--trusted-origin",
+                "laptop",
+                "--trusted-origin",
+                "desktop",
+            ])
+            .args(["child", "parent", "other-parent"].map(|name| source.path(name)))
+            .arg("--format=json"),
+    );
+    assert_eq!(
+        restored["batch_receipt"]["receipts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let batch_related = success(batch.command().args([
+        "list",
+        "events",
+        "--content",
+        "text",
+        "--provider",
+        "claude",
+        "--parent-session",
+        parent_id,
+        "--root-session",
+        parent_id,
+        "--format=json",
+    ]));
+    let batch_related = batch_related["events"].as_array().unwrap();
+    assert_eq!(batch_related.len(), 1);
+    assert_eq!(
+        batch_related[0]["ctx_event_id"].as_str().unwrap(),
+        related[0]["ctx_event_id"].as_str().unwrap()
+    );
+    assert_eq!(batch_related[0]["ctx_session_id"], *child_id);
 
     let matches = success(
         destination
