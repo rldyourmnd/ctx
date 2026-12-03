@@ -29,7 +29,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       LZMA_API_STATIC: "1"
       MACOSX_DEPLOYMENT_TARGET: "13.0"
-      CTX_RELEASE_BUILD_SOURCE_COMMIT: 353ca233f406a19fd3a59b14bf5554e62c6aba17
+      CTX_RELEASE_BUILD_SOURCE_COMMIT: ae15821690f60886844560ff8d7ce0c74f083dba
       CTX_RELEASE_BUILD_TARGET: ${{ matrix.triple }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -38,7 +38,7 @@ jobs:
       - name: Check out the candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 353ca233f406a19fd3a59b14bf5554e62c6aba17
+          ref: ae15821690f60886844560ff8d7ce0c74f083dba
           path: candidate-source
           persist-credentials: false
       - name: Record source and build the native payload
@@ -105,7 +105,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 353ca233f406a19fd3a59b14bf5554e62c6aba17
+          ref: ae15821690f60886844560ff8d7ce0c74f083dba
           persist-credentials: false
       - name: Run combined upstream entry points
         run: |
