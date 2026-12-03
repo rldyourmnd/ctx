@@ -17,6 +17,8 @@ def run_fixture(executable, root):
         XDG_CONFIG_HOME=str(root / "config"),
     )
     env.pop("CTX_DAEMON_AUTOSTART_OFF", None)
+    # The synthetic manual import needs its own finite worker.
+    env.pop("CI", None)
 
     def invoke(*args):
         command = [str(executable), *(str(arg) for arg in args)]
