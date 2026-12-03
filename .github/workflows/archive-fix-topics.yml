@@ -1,0 +1,40 @@
+name: Archive fix topics
+
+on:
+  push:
+    branches:
+      - ci/archive-fix-topics-v2.6.0
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.topic }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - topic: archive-blame
+            source: 23603898e638f1f2698fa63bef40faa1d5f5d0d7
+          - topic: archive-refresh
+            source: 53bd889a2917277a6f33410445871fd7cabd2e2c
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CTX_BOOTSTRAP_BAZELISK: "1"
+      TOPIC_SOURCE: ${{ matrix.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+      - name: Test the exact topic source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TOPIC_SOURCE"
+          cargo fmt --all -- --check
+          git diff --check
+          scripts/bazelw run //:rust_crate_size_preflight -- --preflight "$PWD"
+          scripts/bazelw test //crates/ctx-cli:hosted_history_archive_tests --config=test
