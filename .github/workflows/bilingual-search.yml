@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  TOPIC_SOURCE: b75a8fba2065c3728ecb62f69a269313d9b0593b
+  TOPIC_SOURCE: 320000f2d0f35e18c87dbcb7ebe838f43af4098f
 
 jobs:
   cargo:
@@ -24,13 +24,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: b75a8fba2065c3728ecb62f69a269313d9b0593b
+          ref: 320000f2d0f35e18c87dbcb7ebe838f43af4098f
           persist-credentials: false
       - name: Run Cargo search regressions
         run: |
           test "$(git rev-parse HEAD)" = "$TOPIC_SOURCE"
           cargo fmt --all -- --check
           cargo test --locked -p ctx-search-text -p ctx-graph-storage -p ctx-history-index-format -p ctx-history-index -p ctx-history-index-query -p ctx-history-read-application
+          cargo test --locked -p ctx-semantic-index -p ctx-history-cli --lib
           cargo build --locked -p ctx --bin ctx
           CARGO_BIN_EXE_ctx="$PWD/target/debug/ctx" cargo test --locked -p ctx-graph --test cli
 
@@ -45,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: b75a8fba2065c3728ecb62f69a269313d9b0593b
+          ref: 320000f2d0f35e18c87dbcb7ebe838f43af4098f
           fetch-depth: 0
           persist-credentials: false
       - name: Run the Linux public CI gate
@@ -72,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: b75a8fba2065c3728ecb62f69a269313d9b0593b
+          ref: 320000f2d0f35e18c87dbcb7ebe838f43af4098f
           persist-credentials: false
       - name: Run the Swift SDK gate
         run: |
@@ -86,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: b75a8fba2065c3728ecb62f69a269313d9b0593b
+          ref: 320000f2d0f35e18c87dbcb7ebe838f43af4098f
           persist-credentials: false
       - name: Run the Windows native smoke contract
         shell: pwsh
