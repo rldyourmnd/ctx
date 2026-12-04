@@ -94,4 +94,4 @@ jobs:
           if ((git rev-parse HEAD) -ne $env:TOPIC_SOURCE) {
             throw "Unexpected source revision"
           }
-          pwsh -NoLogo -NoProfile -File scripts/tests/run-native-candidate-smoke-test.ps1
+          powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/tests/run-native-candidate-smoke-test.ps1
