@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  TOPIC_SOURCE: 66954e7c89b6d2ee8e02b7639854a6489ef3f213
+  TOPIC_SOURCE: a7889afcac7daeefb51a67c5fe549f3ca252cfd5
 
 jobs:
   cargo:
@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 66954e7c89b6d2ee8e02b7639854a6489ef3f213
+          ref: a7889afcac7daeefb51a67c5fe549f3ca252cfd5
           persist-credentials: false
       - name: Run Cargo search regressions
         run: |
@@ -46,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 66954e7c89b6d2ee8e02b7639854a6489ef3f213
+          ref: a7889afcac7daeefb51a67c5fe549f3ca252cfd5
           fetch-depth: 0
           persist-credentials: false
       - name: Run the Linux public CI gate
@@ -73,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 66954e7c89b6d2ee8e02b7639854a6489ef3f213
+          ref: a7889afcac7daeefb51a67c5fe549f3ca252cfd5
           persist-credentials: false
       - name: Run the Swift SDK gate
         run: |
@@ -87,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 66954e7c89b6d2ee8e02b7639854a6489ef3f213
+          ref: a7889afcac7daeefb51a67c5fe549f3ca252cfd5
           persist-credentials: false
       - name: Run the Windows native smoke contract
         shell: pwsh
