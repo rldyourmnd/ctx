@@ -16,7 +16,8 @@ fn endpoint_fts_requires_bounded_global_prose_and_known_projection() -> Result<(
         (5, 838_840, "near.rs", true),
         (5, 840_000, "near.rs", false),
         (5, 840_000, "far.rs", false),
-        (6, 0, "near.rs", false),
+        (6, 0, "near.rs", true),
+        (7, 0, "near.rs", false),
     ] {
         let make_node = |id: &str, label: &str, file: &str, metadata| Node {
             id: id.into(),
@@ -204,14 +205,18 @@ fn lexical_search_keeps_relationship_words_and_ignores_attached_possessives() ->
     );
 
     assert_eq!(
-        search_terms(&store.conn, "owner’s café'S s reference")?,
+        search_terms(
+            crate::store::SEARCH_VERSION,
+            "owner’s café'S s reference",
+            true
+        )?,
         ["café", "owner", "reference", "s"]
     );
-    assert_eq!(search_terms(&store.conn, "oﬃce’s s")?, ["office", "s"]);
-    store
-        .conn
-        .execute("UPDATE metadata SET search_version=1", [])?;
-    assert_eq!(search_terms(&store.conn, "oﬃce’s s")?, ["oﬃce", "s"]);
+    assert_eq!(
+        search_terms(crate::store::SEARCH_VERSION, "oﬃce’s s", true)?,
+        ["office", "s"]
+    );
+    assert_eq!(search_terms(1, "oﬃce’s s", true)?, ["oﬃce", "s"]);
     Ok(())
 }
 
@@ -251,6 +256,66 @@ fn long_prose_search_keeps_a_selective_term_past_the_eighth_input_term() -> Resu
     Ok(())
 }
 
+#[test]
+fn long_prose_keeps_stem_fallback_and_scoped_literal_precedence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = crate::store::Store::create(&dir.path().join("graph.db"))?;
+    let english = "alpha bravo charlie delta echo foxtrot golf hotel";
+    let russian = "берег ветер город дорога камень лес облако ручей";
+    let broad_terms = format!("{english} {russian}");
+    let mut nodes = (0..12)
+        .map(|index| {
+            prose_node(
+                &format!("entry-{index:02}"),
+                &format!("General note {index:02}"),
+                &broad_terms,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut literal = prose_node("literal", "Configured clients", "");
+    literal.file = "literal.md".to_owned();
+    nodes.extend([
+        literal,
+        prose_node("english-stem", "Configuring clients", ""),
+        prose_node("russian-stem", "Ёлки растут", ""),
+        prose_node("suffix", "Standalone symbol", "s"),
+    ]);
+    store.import_graph(ImportedGraph {
+        nodes,
+        edges: Vec::new(),
+        metadata: serde_json::Value::Null,
+    })?;
+    let english_query = format!("how {english} server's configured");
+    let scope = SearchOptions {
+        files: vec!["notes.md".to_owned()],
+        ..SearchOptions::default()
+    };
+    for (query, options, expected, absent) in [
+        (
+            english_query.clone(),
+            SearchOptions::default(),
+            "literal",
+            "english-stem",
+        ),
+        (english_query, scope, "english-stem", "literal"),
+        (
+            format!("как {russian} елками"),
+            SearchOptions::default(),
+            "russian-stem",
+            "literal",
+        ),
+    ] {
+        let result = store.query_extended(&query, &options)?;
+        assert!(result.truncation_reasons.iter().any(|r| r == "term_limit"));
+        assert!(result.seeds.iter().any(|id| id == expected), "{query}");
+        assert!(
+            result.seeds.iter().all(|id| id != absent && id != "suffix"),
+            "{query}"
+        );
+    }
+    Ok(())
+}
+
 fn prose_node(id: &str, label: &str, description: &str) -> Node {
     Node {
         id: id.to_owned(),
@@ -281,5 +346,113 @@ fn interrupted_query_removes_its_handler() -> Result<()> {
     // The identical operation succeeds after the request guard drops.
     let sum: i64 = conn.query_row(sql, [], |row| row.get(0))?;
     assert_eq!(sum, 500000500000);
+    Ok(())
+}
+
+#[test]
+fn bilingual_fts_upgrades_on_write_and_keeps_literal_postings() -> Result<()> {
+    use crate::store::Store;
+
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("graph.db");
+    let graph = ImportedGraph {
+        nodes: [
+            ("questions-ru", "Как и где что для кого при"),
+            ("guide", "Откати релиз. Удали сервер. Ёлки"),
+            ("questions-en", "How and what and where"),
+            ("clients", "Configuring clients and deployment"),
+            ("module::configured", "sample_identifier --where"),
+        ]
+        .into_iter()
+        .map(|(id, label)| Node {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            kind: "heading".to_owned(),
+            file: "guide.md".to_owned(),
+            line: None,
+            end_line: None,
+            qualified_name: None,
+            binding_key: None,
+            metadata: serde_json::Value::Null,
+        })
+        .collect(),
+        edges: vec![],
+        metadata: serde_json::Value::Null,
+    };
+    let mut store = Store::create(&db)?;
+    store.import_graph(graph.clone())?;
+
+    // Exercise the previous format with a real single-column FTS5 table.
+    store.conn.execute_batch(
+        "UPDATE metadata SET search_version=5;
+         DROP TRIGGER nodes_insert;
+         DROP TRIGGER nodes_delete;
+         DROP TABLE node_search;
+         ALTER TABLE nodes DROP COLUMN search_stems;
+         CREATE VIRTUAL TABLE node_search USING fts5(text, content='', contentless_delete=1);
+         INSERT INTO node_search(rowid,text) SELECT nkey,search FROM nodes;
+         CREATE TRIGGER nodes_insert AFTER INSERT ON nodes BEGIN
+             INSERT INTO node_search(rowid,text) VALUES(new.nkey,new.search);
+         END;
+         CREATE TRIGGER nodes_delete AFTER DELETE ON nodes BEGIN
+             DELETE FROM node_search WHERE rowid=old.nkey;
+         END;",
+    )?;
+    drop(store);
+
+    let options = SearchOptions::default();
+    let mut reader = Store::open_read_only(&db)?;
+    assert_eq!(
+        reader.query_extended("Откати релиз", &options)?.seeds,
+        ["guide"]
+    );
+    assert!(reader.query_extended("елками", &options)?.seeds.is_empty());
+    assert_eq!(crate::store::search_version(&reader.conn)?, Some(5));
+
+    let mut writer = Store::create(&db)?;
+    writer.refresh_import(graph)?;
+    assert_eq!(crate::store::search_version(&reader.conn)?, Some(6));
+
+    for (query, expected) in [
+        ("как откатить релизы", "guide"),
+        ("где откат релиза", "guide"),
+        ("что для удаления сервера при", "guide"),
+        ("елками", "guide"),
+        ("how configured clients", "clients"),
+        ("what was deployed", "clients"),
+    ] {
+        assert_eq!(
+            reader
+                .query_extended(query, &options)?
+                .seeds
+                .first()
+                .map(String::as_str),
+            Some(expected),
+            "{query}"
+        );
+    }
+    assert_eq!(
+        reader.query_extended("как", &options)?.seeds,
+        ["questions-ru"]
+    );
+    for query in ["module::configured", "sample_identifier --where"] {
+        assert_eq!(
+            reader.query_extended(query, &options)?.seeds,
+            ["module::configured"],
+            "{query}"
+        );
+    }
+    assert!(
+        reader
+            .query_extended("\"deploying\"", &options)?
+            .seeds
+            .is_empty()
+    );
+    assert!(
+        reader
+            .query_extended("--deploying", &options)?
+            .seeds
+            .is_empty()
+    );
     Ok(())
 }

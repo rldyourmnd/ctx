@@ -195,6 +195,46 @@ fn graph_commands_work_with_no_history_or_external_executables() {
     assert!(!dir.path().join(".test-home").exists());
 }
 
+#[test]
+fn graph_search_matches_bilingual_document_headings() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("faq.md"), "# Как и где\n\nHow and what.\n").unwrap();
+    fs::write(
+        root.join("release.md"),
+        "# Откати релиз\n\nОбновлённые настройки.\n",
+    )
+    .unwrap();
+    fs::write(root.join("clients.md"), "# Configuring clients\n").unwrap();
+    let index = || success(cli(root, &["index", ".", "--no-semantic", "--json"]));
+    let initial = index();
+    let conn = rusqlite::Connection::open(root.join(".graf/index.db")).unwrap();
+    conn.execute("UPDATE metadata SET search_version=5", [])
+        .unwrap();
+    drop(conn);
+    assert_eq!(
+        index()["generation"],
+        initial["generation"].as_u64().unwrap() + 1
+    );
+    assert_eq!(
+        index()["generation"],
+        initial["generation"].as_u64().unwrap() + 1
+    );
+
+    for (query, heading) in [
+        ("как откатить релизы", "Откати релиз"),
+        ("how configured clients", "Configuring clients"),
+    ] {
+        let result = success(cli(
+            root,
+            &[
+                "search", query, "--kind", "heading", "--depth", "0", "--json",
+            ],
+        ));
+        assert_eq!(result["graph"]["nodes"][0]["label"], heading, "{query}");
+    }
+}
+
 fn cli(cwd: &Path, args: &[&str]) -> Output {
     ctx_command(cwd)
         .current_dir(cwd)

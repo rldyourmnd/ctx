@@ -34,6 +34,18 @@ These timestamps do not change result ordering.
 
 ## Search examples
 
+Lexical history search and graph search can match English and Russian word
+forms, including `ё` and `е`. For example, `how to configure` can find
+`Configuring clients`, and `как откатить релиз` can find `Откати релиз`.
+Common question words are omitted from plain-text queries that include other
+terms. Code-shaped and quoted queries retain their literal tokenization.
+Graph search still checks exact names first and tries a stem when a term has
+no literal prefix match in the selected scope. For long queries, graph search
+selects up to eight terms using bounded posting counts and reports
+`term_limit`. Existing history generations remain readable while they rebuild
+from their sources. Existing graphs acquire the stemming projection on their
+next index or import update.
+
 ```bash
 ctx search "build failure"
 ctx search "storage layout" --provider codex

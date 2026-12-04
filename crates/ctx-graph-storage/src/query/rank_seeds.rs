@@ -4,6 +4,12 @@ const MAX_RANK_TERMS: usize = 8;
 const MAX_PROBE_POSTINGS: usize = 2_049;
 const MAX_RANK_TIME: Duration = Duration::from_secs(2);
 
+struct RankTerm {
+    literal: String,
+    expression: String,
+    stem: Option<String>,
+}
+
 pub(super) fn rank_seeds(
     conn: &Connection,
     text: &str,
@@ -14,24 +20,33 @@ pub(super) fn rank_seeds(
     if !exact.is_empty() || text.contains("::") {
         return Ok(exact);
     }
-    let terms = search_terms(conn, text)?;
+    let version = crate::store::search_version(conn)?.unwrap_or(0);
+    let prose = ctx_search_text::is_prose_query(text);
+    let terms = search_terms(version, text, prose)?;
+    let use_stems = prose && version == crate::store::SEARCH_VERSION;
     let start = Instant::now();
     let mut examined = 0;
-    let terms = if terms.len() > MAX_RANK_TERMS {
-        let selected = select_rank_terms(conn, terms, start, &mut examined)?;
+    let mut values = vec![rusqlite::types::Value::Null];
+    let filters = filter_sql(conn, options, &mut values)?;
+    if terms.len() > MAX_RANK_TERMS {
         truncate(output, "term_limit");
-        selected
-    } else {
-        terms
-    };
-    let normalized_terms: Vec<_> = terms.iter().map(|term| normalize(term)).collect();
+    }
+    let terms = prepare_rank_terms(
+        conn,
+        terms,
+        use_stems,
+        &filters,
+        &mut values,
+        start,
+        &mut examined,
+    )?;
+    let normalized_terms: Vec<_> = terms.iter().map(|term| normalize(&term.literal)).collect();
     let mut candidates: BTreeMap<String, (Node, Vec<f64>)> = BTreeMap::new();
     let mut bytes = 0;
-    for (index, literal) in terms.iter().enumerate() {
-        let expression = format!("\"{literal}\"*");
+    for (index, posting) in terms.iter().enumerate() {
         let term = &normalized_terms[index];
-        let mut values: Vec<rusqlite::types::Value> = vec![expression.into()];
-        let filters = filter_sql(conn, options, &mut values)?;
+        let stem = posting.stem.as_deref();
+        values[0] = posting.expression.clone().into();
         // Enumerate postings, not the snapshot, and rank only after the complete
         // candidate set is known. Refuse an incomplete set: ranking a rowid
         // sample can silently exclude the best hit and depend on insert order.
@@ -41,7 +56,7 @@ pub(super) fn rank_seeds(
             MAX_RANK_POSTINGS - examined + 1
         );
         let mut stmt = conn.prepare(&sql)?;
-        let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(values.iter()))?;
         while let Some(row) = rows.next()? {
             ensure!(
                 examined < MAX_RANK_POSTINGS && start.elapsed() < MAX_RANK_TIME,
@@ -76,6 +91,8 @@ pub(super) fn rank_seeds(
                 8.0
             } else if label.starts_with(term) {
                 6.0
+            } else if stem.is_some_and(|stem| label_has_stem(&node.label, stem)) {
+                5.0
             } else if label.contains(term) {
                 3.0
             } else if node
@@ -114,7 +131,14 @@ pub(super) fn rank_seeds(
         let label = normalize(&node.label);
         let coverage = normalized_terms
             .iter()
-            .filter(|t| label.contains(t.as_str()))
+            .zip(&terms)
+            .filter(|(term, posting)| {
+                label.contains(term.as_str())
+                    || posting
+                        .stem
+                        .as_deref()
+                        .is_some_and(|stem| label_has_stem(&node.label, stem))
+            })
             .count() as f64
             / terms.len() as f64;
         weights.iter().sum::<f64>() * (1.0 + coverage * coverage)
@@ -179,25 +203,54 @@ pub(super) fn rank_seeds(
     Ok(seeds)
 }
 
-fn select_rank_terms(
+fn prepare_rank_terms(
     conn: &Connection,
     terms: Vec<String>,
+    use_stems: bool,
+    filters: &str,
+    values: &mut [rusqlite::types::Value],
     start: Instant,
     examined: &mut usize,
-) -> Result<Vec<String>> {
-    // Prefix expansion happens before scope filtering. Estimate its global cost
-    // without joining the node table or opening payloads. Only the later,
-    // complete posting enumerations contribute candidates to ranking.
-    let mut probe = conn.prepare(
-        "SELECT count(*) FROM (SELECT rowid FROM node_search WHERE node_search MATCH ? LIMIT ?)",
-    )?;
+) -> Result<Vec<RankTerm>> {
+    let mut literal_match = use_stems
+        .then(|| {
+            conn.prepare(&format!(
+                "SELECT 1 FROM node_search CROSS JOIN nodes n ON n.rowid=node_search.rowid WHERE node_search MATCH ?{filters} LIMIT 1"
+            ))
+        })
+        .transpose()?;
+    // FTS expands postings before applying scope. Bound and estimate global
+    // posting work without fetching payloads, using the expression ranking
+    // will actually enumerate.
+    let mut count_postings = (terms.len() > MAX_RANK_TERMS)
+        .then(|| {
+            conn.prepare(
+                "SELECT count(*) FROM (SELECT rowid FROM node_search WHERE node_search MATCH ? LIMIT ?)",
+            )
+        })
+        .transpose()?;
     let mut costs = Vec::with_capacity(terms.len());
-    for term in terms {
-        let limit = MAX_PROBE_POSTINGS.min(MAX_RANK_POSTINGS - *examined + 1);
-        let cost = probe.query_row(params![format!("\"{term}\"*"), limit as i64], |row| {
-            row.get::<_, i64>(0)
-        })?;
-        let cost = usize::try_from(cost)?;
+    for literal in terms {
+        let mut expression = format!("text : \"{literal}\"*");
+        let mut stem = None;
+        if let Some(probe) = &mut literal_match
+            && let Some(candidate) = ctx_search_text::stem_word(&literal)
+        {
+            values[0] = expression.clone().into();
+            if !probe.exists(rusqlite::params_from_iter(values.iter()))? {
+                expression = format!("stems : \"{candidate}\"");
+                stem = Some(candidate.into_owned());
+            }
+        }
+        let cost = if let Some(probe) = &mut count_postings {
+            let limit = MAX_PROBE_POSTINGS.min(MAX_RANK_POSTINGS - *examined + 1);
+            let count = probe.query_row(params![&expression, limit as i64], |row| {
+                row.get::<_, i64>(0)
+            })?;
+            usize::try_from(count)?
+        } else {
+            0
+        };
         *examined += cost;
         ensure!(
             *examined <= MAX_RANK_POSTINGS && start.elapsed() < MAX_RANK_TIME,
@@ -208,14 +261,31 @@ fn select_rank_terms(
                 )
             }
         );
-        costs.push((cost == 0, cost, term));
+        costs.push((
+            cost,
+            RankTerm {
+                literal,
+                expression,
+                stem,
+            },
+        ));
     }
-    costs.sort_unstable();
+    if count_postings.is_some() {
+        costs.sort_unstable_by(|(a_cost, a), (b_cost, b)| {
+            (*a_cost == 0, a_cost, &a.literal).cmp(&(*b_cost == 0, b_cost, &b.literal))
+        });
+    }
     Ok(costs
         .into_iter()
         .take(MAX_RANK_TERMS)
-        .map(|(_, _, term)| term)
+        .map(|(_, term)| term)
         .collect())
+}
+
+fn label_has_stem(label: &str, stem: &str) -> bool {
+    label
+        .split(|ch: char| !ch.is_alphanumeric())
+        .any(|word| ctx_search_text::stem_word(word).as_deref() == Some(stem))
 }
 
 #[cfg(test)]
@@ -231,18 +301,41 @@ mod term_tests {
              INSERT INTO node_search SELECT 'common' FROM n;
              INSERT INTO node_search VALUES('rare');",
         )?;
+        let terms = ["missing", "common", "rare", "a", "b", "d", "e", "f", "g"]
+            .map(str::to_owned)
+            .to_vec();
+        let mut values = [rusqlite::types::Value::Null];
         let mut examined = 0;
-        let terms = ["missing", "common", "rare"].map(str::to_owned).to_vec();
+        let selected = prepare_rank_terms(
+            &conn,
+            terms.clone(),
+            false,
+            "",
+            &mut values,
+            Instant::now(),
+            &mut examined,
+        )?;
         assert_eq!(
-            select_rank_terms(&conn, terms, Instant::now(), &mut examined)?,
-            ["rare", "common", "missing"]
+            selected
+                .iter()
+                .map(|term| term.literal.as_str())
+                .collect::<Vec<_>>(),
+            ["rare", "common", "a", "b", "d", "e", "f", "g"]
         );
         assert_eq!(examined, MAX_PROBE_POSTINGS + 1);
 
         let mut examined = MAX_RANK_POSTINGS - 1;
-        let failure =
-            select_rank_terms(&conn, vec!["common".into()], Instant::now(), &mut examined)
-                .unwrap_err();
+        let failure = prepare_rank_terms(
+            &conn,
+            terms,
+            false,
+            "",
+            &mut values,
+            Instant::now(),
+            &mut examined,
+        )
+        .err()
+        .expect("term selection must exhaust the posting budget");
         assert_eq!(
             failure
                 .downcast_ref::<QueryFailure>()
