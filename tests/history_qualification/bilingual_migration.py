@@ -1,6 +1,7 @@
 """Qualify portable lexical history and graph search migrations from v2.6.0."""
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -12,18 +13,17 @@ def qualify(baseline, candidate, root):
     history_root, docs, source = (root / name for name in ("history", "docs", "source"))
     database = root / "graph.db"
     for path in (history_root, docs, source):
-        path.mkdir(mode=0o700)
-    (history_root / "config.toml").write_text('[indexing]\nmode = "manual"\n', encoding="utf-8")
-    env = dict(
-        os.environ,
-        CODEX_HOME=str(root / "codex"),
-        XDG_CONFIG_HOME=str(root / "config"),
-        CTX_ANALYTICS_ENABLED="false",
-        CTX_LOCAL_USAGE_ENABLED="false",
-        CTX_UPGRADE_AUTO="off",
-    )
-    env.pop("CTX_DAEMON_AUTOSTART_OFF", None)
-    env.pop("CI", None)
+        path.mkdir(mode=0o700, parents=True)
+    runtime = root / "runtime"
+    runtime.mkdir(mode=0o700)
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(root),
+        "XDG_RUNTIME_DIR": str(runtime),
+        "CTX_ANALYTICS_ENABLED": "false",
+        "CTX_LOCAL_USAGE_ENABLED": "false",
+        "CTX_UPGRADE_AUTO": "off",
+    }
 
     phrases = (
         "Как и где",
@@ -56,7 +56,7 @@ def qualify(baseline, candidate, root):
     def invoke(executable, *args):
         command = [str(executable), *(str(arg) for arg in args)]
         result = subprocess.run(
-            command, cwd=root, env=env, capture_output=True, text=True, timeout=90
+            command, cwd=root, env=env | {"CTX_DAEMON_AUTOSTART_EXE": str(executable)}, capture_output=True, text=True, timeout=90
         )
         if result.returncode:
             raise RuntimeError(f"{command!r} failed: {result.stdout} {result.stderr}")
@@ -70,7 +70,7 @@ def qualify(baseline, candidate, root):
 
     def import_history(executable):
         return history(executable, "import", "--provider", "codex", "--path", source,
-                       "--no-blame", "--format=json")
+                       "--no-blame", "--progress", "none", "--format=json")
 
     def index_graph(executable):
         return invoke(executable, "graph", "index", docs, "--db", database,
@@ -134,6 +134,53 @@ def qualify(baseline, candidate, root):
 
     print("History schema 23 -> 24, graph search v5 -> v6 on unchanged scan, "
           "English and Russian morphology, and literal code/flag/quote controls passed")
+
+    def archive_call(executable, index, *args):
+        return invoke(executable, "--data-root", index, *args, "--format=json")
+
+    def archive_events(executable, index):
+        rows = archive_call(executable, index, "list", "events", "--content", "text")["events"]
+        return {row["ctx_event_id"]: row["text"] for row in rows}
+
+    archive_root = root / "archive-root"
+    first_view, second_view = root / "first-view", root / "second-view"
+    for snapshot in (first_view, second_view):
+        archive_call(candidate, history_root, "archive", "export", "--origin", "synthetic-origin",
+                     "--view", snapshot.name, "--output", snapshot)
+    archive_call(baseline, archive_root, "archive", "restore", first_view)
+    old_archive = archive_call(baseline, archive_root, "status")
+    assert old_archive["lexical"]["lexical_schema_version"] == 23
+    old_events = archive_events(baseline, archive_root)
+    assert len(old_events) == len(phrases)
+
+    # A read-only legacy root can still complete Blame on its pinned Core.
+    legacy_copy = root / "legacy-copy"
+    shutil.copytree(archive_root, legacy_copy)
+    legacy_status = archive_call(candidate, legacy_copy, "status")
+    assert legacy_status["refresh"]["status"] == "disabled", legacy_status
+    assert legacy_status["lexical"]["search_available"]
+    legacy_doctor = archive_call(candidate, legacy_copy, "doctor")
+    assert legacy_doctor["source_epoch"]["refresh"]["status"] == "disabled", legacy_doctor
+    ready = archive_call(candidate, legacy_copy, "setup", "--wait")
+    assert ready["mode"] == "ready" and ready["attribution"]["currentness"] == "current", ready
+    after_setup = archive_call(candidate, legacy_copy, "status")
+    assert after_setup["lexical"]["generation_id"] == old_archive["lexical"]["generation_id"]
+    assert archive_events(candidate, legacy_copy) == old_events
+
+    receipt = archive_call(candidate, archive_root, "archive", "restore", second_view)["receipt"]
+    new_archive = archive_call(candidate, archive_root, "status")
+    assert new_archive["lexical"]["lexical_schema_version"] == 24
+    assert new_archive["lexical"]["generation_id"] == receipt["generation_id"]
+    new_events = archive_events(candidate, archive_root)
+    assert len(new_events) == 2 * len(phrases) and old_events.items() <= new_events.items()
+    assert sorted(new_events.values()) == sorted(phrases * 2)
+    replay = archive_call(candidate, archive_root, "archive", "restore", second_view)["receipt"]
+    assert replay["generation_id"] == receipt["generation_id"]
+    assert archive_events(candidate, archive_root) == new_events
+    assert archive_events(baseline, legacy_copy) == old_events
+    print("A legacy archive remains readable for Blame and checkpoint recovery. "
+          "The first additive restore upgrades the schema, preserves existing event IDs, "
+          "and replays without republishing")
 
 
 if __name__ == "__main__":
