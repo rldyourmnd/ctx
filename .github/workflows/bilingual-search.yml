@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - ci/bilingual-snowball-search
+  pull_request:
+    branches:
+      - ci/bilingual-snowball-base
 
 permissions:
   contents: read
