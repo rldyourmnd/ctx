@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  TOPIC_SOURCE: 4e849462bed3a8cdee9a4559483991cd2e00ad8b
+  TOPIC_SOURCE: 0c96b2239d206e283f86ecfc5a9b9fd32c16d9dc
 
 jobs:
   cargo:
@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 4e849462bed3a8cdee9a4559483991cd2e00ad8b
+          ref: 0c96b2239d206e283f86ecfc5a9b9fd32c16d9dc
           persist-credentials: false
       - name: Run Cargo search regressions
         run: |
@@ -45,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 4e849462bed3a8cdee9a4559483991cd2e00ad8b
+          ref: 0c96b2239d206e283f86ecfc5a9b9fd32c16d9dc
           persist-credentials: false
       - name: Run the Linux public CI gate
         run: |
@@ -66,7 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 4e849462bed3a8cdee9a4559483991cd2e00ad8b
+          ref: 0c96b2239d206e283f86ecfc5a9b9fd32c16d9dc
           persist-credentials: false
       - name: Run the Swift SDK gate
         run: |
