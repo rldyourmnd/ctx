@@ -127,5 +127,6 @@ jobs:
           cargo test --locked -p ctx-search-text -p ctx-graph-storage \
             -p ctx-history-index-format -p ctx-history-index -p ctx-history-index-query \
             -p ctx-history-read-application
-          cargo test --locked -p ctx-graph --test cli
+          cargo build --locked -p ctx --bin ctx
+          CARGO_BIN_EXE_ctx="$PWD/target/debug/ctx" cargo test --locked -p ctx-graph --test cli
           cargo test --locked -p ctx --test offline_default schema_upgrade
