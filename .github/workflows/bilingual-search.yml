@@ -1,9 +1,6 @@
 name: Bilingual search
 
 on:
-  push:
-    branches:
-      - ci/bilingual-snowball-search
   pull_request:
     branches:
       - ci/bilingual-snowball-base
@@ -12,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  TOPIC_SOURCE: 8afbdac3cd98f957548e3aeaf2fa2bf9919e50b7
+  TOPIC_SOURCE: 4615a87f5b84a3c73524577d365b097402282367
 
 jobs:
   cargo:
@@ -27,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 8afbdac3cd98f957548e3aeaf2fa2bf9919e50b7
+          ref: 4615a87f5b84a3c73524577d365b097402282367
           persist-credentials: false
       - name: Run Cargo search regressions
         run: |
@@ -48,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 8afbdac3cd98f957548e3aeaf2fa2bf9919e50b7
+          ref: 4615a87f5b84a3c73524577d365b097402282367
           persist-credentials: false
       - name: Run the Linux public CI gate
         run: |
@@ -67,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 8afbdac3cd98f957548e3aeaf2fa2bf9919e50b7
+          ref: 4615a87f5b84a3c73524577d365b097402282367
           persist-credentials: false
       - name: Run the Swift SDK gate
         run: |
