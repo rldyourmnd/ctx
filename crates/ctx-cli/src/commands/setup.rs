@@ -108,6 +108,12 @@ pub(crate) fn run_setup(
         .unwrap_or("unavailable");
     let mode = if refresh_error.is_some() {
         "unavailable"
+    } else if archive_owned
+        && lexical_status == "awaiting_upgrade"
+        && source.report["lexical"]["search_available"] == true
+    {
+        // Archive roots serve the pinned generation until the next restore.
+        "ready"
     } else {
         setup_mode(
             lexical_status,

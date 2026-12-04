@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{btree_map::Entry, BTreeMap},
     fs,
     path::{Path, PathBuf},
 };
@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     hex, invalid, io, ArchiveError, ArchiveIdentity, CoreRecord, Manifest, Result, SessionMember,
-    SourceKey, StableEntityId,
+    SourceKey, StableEntityId, VerifiedIndex,
 };
 
 /// Authority supplied by the destination, never inferred from archive fields.
@@ -311,16 +311,29 @@ pub fn restore_batch(
     let mut writer = GenerationWriter::open(&index_root, writer_options)?
         .into_writer()
         .map_err(ArchiveError::MigrationRecovery)?;
-    if writer.base_manifest().is_some_and(|base| {
-        base.sources
-            .iter()
-            .any(|source| source.observation().source().source_format() != "ctx_archive_v1")
-    }) {
+    // A fresh writer cannot reuse the old lexical projection. The pinned Core
+    // records and source certificates still own the archive receiver's state.
+    let predecessor = writer
+        .requires_full_rebuild()
+        .then(|| VerifiedIndex::open_pinned(&index_root))
+        .transpose()?;
+    let predecessor_manifest = predecessor
+        .as_ref()
+        .map(VerifiedIndex::try_manifest)
+        .transpose()?;
+    if predecessor_manifest
+        .or_else(|| writer.base_manifest())
+        .is_some_and(|base| {
+            base.sources
+                .iter()
+                .any(|source| source.observation().source().source_format() != "ctx_archive_v1")
+        })
+    {
         return Err(invalid(
             "archive restore cannot overwrite a native-owned Core index",
         ));
     }
-    let mut seen_sources = BTreeSet::new();
+    let mut seen_sources = BTreeMap::new();
     let mut receipts = Vec::with_capacity(inputs.len());
     for ((input, manifest), (snapshot_id, owned)) in inputs.iter().zip(manifests).zip(retained) {
         let (imported_members, unchanged_members) = stage_archive(
@@ -328,6 +341,7 @@ pub fn restore_batch(
             &owned,
             &snapshot_id,
             input.options,
+            predecessor_manifest.map(|manifest| manifest.sources.as_slice()),
             &mut seen_sources,
         )?;
         receipts.push(RestoreReceipt {
@@ -337,6 +351,30 @@ pub fn restore_batch(
             unchanged_members,
             records: manifest.records,
         });
+    }
+    if let Some((index, manifest)) = predecessor.as_ref().zip(predecessor_manifest) {
+        for certificate in &manifest.sources {
+            let source = certificate.observation().source();
+            if seen_sources.get(&source.identity().digest()) == Some(&true) {
+                continue;
+            }
+            writer.begin_source(source.clone())?;
+            let mut cursor = None;
+            loop {
+                let page = index.stored_core_source_event_page(source, cursor.as_ref(), 64)?;
+                for event in page.items {
+                    writer.add_core_record(event.core_record)?;
+                }
+                if page.terminal {
+                    break;
+                }
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    return Err(invalid("Core source page made no progress"));
+                }
+            }
+            writer.certify_source(certificate.clone())?;
+        }
     }
     let changed = receipts.iter().any(|receipt| receipt.imported_members > 0);
     let generation_id = match writer.base_generation_id() {
@@ -392,7 +430,8 @@ fn stage_archive(
     owned: &Path,
     snapshot_id: &str,
     options: &RestoreOptions,
-    seen_sources: &mut BTreeSet<[u8; 32]>,
+    predecessor_sources: Option<&[CertifiedSource]>,
+    seen_sources: &mut BTreeMap<[u8; 32], bool>,
 ) -> Result<(u64, u64)> {
     let (mut imported_members, mut unchanged_members) = (0, 0);
     let mut used_predecessors = 0;
@@ -400,18 +439,24 @@ fn stage_archive(
     io::visit_members(owned, |member| {
         let origin_provider = trusted.then(|| member.source.provider());
         let source = source_for_session(&options.binding, member.session_id, origin_provider)?;
-        if !seen_sources.insert(source.identity().digest()) {
+        let Entry::Vacant(source_state) = seen_sources.entry(source.identity().digest()) else {
             return Err(invalid("multiple archives map to the same restore source"));
-        }
-        let prior = writer.base_manifest().and_then(|manifest| {
-            manifest
-                .sources
-                .binary_search_by_key(&source.identity().digest(), |certificate| {
-                    certificate.observation().source().identity().digest()
-                })
-                .ok()
-                .and_then(|position| manifest.sources.get(position))
-        });
+        };
+        let imported = source_state.insert(false);
+        let prior = predecessor_sources
+            .or_else(|| {
+                writer
+                    .base_manifest()
+                    .map(|manifest| manifest.sources.as_slice())
+            })
+            .and_then(|sources| {
+                sources
+                    .binary_search_by_key(&source.identity().digest(), |certificate| {
+                        certificate.observation().source().identity().digest()
+                    })
+                    .ok()
+                    .and_then(|position| sources.get(position))
+            });
         let has_labels = prior.is_some_and(|certificate| {
             certificate.observation().revision_kind() == crate::provenance::OBSERVATION_KIND
         });
@@ -474,6 +519,7 @@ fn stage_archive(
                 ..ScannedSourceCounts::default()
             },
         )?)?;
+        *imported = true;
         imported_members += 1;
         Ok(())
     })?;

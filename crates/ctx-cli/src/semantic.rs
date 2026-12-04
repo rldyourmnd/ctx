@@ -440,7 +440,7 @@ pub(crate) fn source_epoch_status_report(
         ctx_daemon_cli::source_epoch_status_report(data_root, &daemon_cli_config(config))?;
     if !config.indexing_runs_daemon()
         && source.archive_sources_only
-        && source.report["lexical"]["status"] == "ready"
+        && source.report["lexical"]["search_available"] == true
         && source.report["refresh"]["reason"] == "daemon_unavailable"
         && ctx_history_archive::is_archive_root(data_root)?
     {
