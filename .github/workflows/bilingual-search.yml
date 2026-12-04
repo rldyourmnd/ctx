@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  TOPIC_SOURCE: 9befe0deef42255a2f8ac3f0b1b6481670bf2ca4
+  TOPIC_SOURCE: 66954e7c89b6d2ee8e02b7639854a6489ef3f213
 
 jobs:
   cargo:
@@ -24,13 +24,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9befe0deef42255a2f8ac3f0b1b6481670bf2ca4
+          ref: 66954e7c89b6d2ee8e02b7639854a6489ef3f213
           persist-credentials: false
       - name: Run Cargo search regressions
         run: |
           test "$(git rev-parse HEAD)" = "$TOPIC_SOURCE"
           cargo fmt --all -- --check
-          cargo test --locked -p ctx-search-text -p ctx-graph-storage -p ctx-history-index-format -p ctx-history-index -p ctx-history-index-query -p ctx-history-read-application
+          cargo test --locked -p ctx-search-text -p ctx-graph-storage -p ctx-history-index-format -p ctx-history-index -p ctx-history-index-query -p ctx-history-read-application -p ctx-history-archive
           cargo test --locked -p ctx-semantic-index -p ctx-history-cli --lib
           cargo build --locked -p ctx --bin ctx
           CARGO_BIN_EXE_ctx="$PWD/target/debug/ctx" cargo test --locked -p ctx-graph --test cli
@@ -46,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9befe0deef42255a2f8ac3f0b1b6481670bf2ca4
+          ref: 66954e7c89b6d2ee8e02b7639854a6489ef3f213
           fetch-depth: 0
           persist-credentials: false
       - name: Run the Linux public CI gate
@@ -73,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9befe0deef42255a2f8ac3f0b1b6481670bf2ca4
+          ref: 66954e7c89b6d2ee8e02b7639854a6489ef3f213
           persist-credentials: false
       - name: Run the Swift SDK gate
         run: |
@@ -87,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9befe0deef42255a2f8ac3f0b1b6481670bf2ca4
+          ref: 66954e7c89b6d2ee8e02b7639854a6489ef3f213
           persist-credentials: false
       - name: Run the Windows native smoke contract
         shell: pwsh
