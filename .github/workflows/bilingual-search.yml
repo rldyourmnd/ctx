@@ -50,6 +50,8 @@ jobs:
       - name: Run the Linux public CI gate
         run: |
           test "$(git rev-parse HEAD)" = "$TOPIC_SOURCE"
+          sudo apt-get update -qq
+          sudo apt-get install -y ripgrep
           python3 -m venv "$RUNNER_TEMP/ctx-python"
           "$RUNNER_TEMP/ctx-python/bin/python" -m pip install build
           export PATH="$RUNNER_TEMP/ctx-python/bin:$PATH"
