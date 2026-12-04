@@ -1,0 +1,73 @@
+name: Bilingual search
+
+on:
+  push:
+    branches:
+      - ci/bilingual-snowball-search
+
+permissions:
+  contents: read
+
+env:
+  TOPIC_SOURCE: 729b65e1bf960555d0d8be94be26874e18b34a0a
+
+jobs:
+  cargo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUST_TEST_THREADS: "2"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 729b65e1bf960555d0d8be94be26874e18b34a0a
+          persist-credentials: false
+      - name: Run Cargo search regressions
+        run: |
+          test "$(git rev-parse HEAD)" = "$TOPIC_SOURCE"
+          cargo fmt --all -- --check
+          cargo test --locked -p ctx-search-text -p ctx-graph-storage -p ctx-history-index-format -p ctx-history-index -p ctx-history-index-query -p ctx-history-read-application
+          cargo build --locked -p ctx --bin ctx
+          CARGO_BIN_EXE_ctx="$PWD/target/debug/ctx" cargo test --locked -p ctx-graph --test cli
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "2"
+      RUST_TEST_THREADS: "2"
+      CTX_BAZEL_DISK_CACHE_MAX_SIZE: 2G
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 729b65e1bf960555d0d8be94be26874e18b34a0a
+          persist-credentials: false
+      - name: Run the Linux public CI gate
+        run: |
+          test "$(git rev-parse HEAD)" = "$TOPIC_SOURCE"
+          python3 -m venv "$RUNNER_TEMP/ctx-python"
+          "$RUNNER_TEMP/ctx-python/bin/python" -m pip install build
+          export PATH="$RUNNER_TEMP/ctx-python/bin:$PATH"
+          export CTX_BAZEL_REPOSITORY_CACHE="$RUNNER_TEMP/bazel-repository"
+          bash scripts/buildkite-public-ci.sh --mode=ci
+
+  swift:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CTX_SDK_RUN_LOCAL_SMOKE: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 729b65e1bf960555d0d8be94be26874e18b34a0a
+          persist-credentials: false
+      - name: Run the Swift SDK gate
+        run: |
+          test "$(git rev-parse HEAD)" = "$TOPIC_SOURCE"
+          swift --version
+          bash scripts/check-sdks.sh --groups=swift --required-groups=swift
