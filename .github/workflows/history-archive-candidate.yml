@@ -3,7 +3,7 @@ name: History archive candidate
 on:
   push:
     branches:
-      - ci/history-archive-v2.6.0-final
+      - ci/history-archive-v2.6.0-bilingual
 
 permissions:
   contents: read
@@ -29,7 +29,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       LZMA_API_STATIC: "1"
       MACOSX_DEPLOYMENT_TARGET: "13.0"
-      CTX_RELEASE_BUILD_SOURCE_COMMIT: ae15821690f60886844560ff8d7ce0c74f083dba
+      CTX_RELEASE_BUILD_SOURCE_COMMIT: b49b33bb423064f3b0acc8e5609bf9decd0a4d90
       CTX_RELEASE_BUILD_TARGET: ${{ matrix.triple }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -38,7 +38,7 @@ jobs:
       - name: Check out the candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ae15821690f60886844560ff8d7ce0c74f083dba
+          ref: b49b33bb423064f3b0acc8e5609bf9decd0a4d90
           path: candidate-source
           persist-credentials: false
       - name: Record source and build the native payload
@@ -87,6 +87,15 @@ jobs:
           python3 tests/history_qualification/claude_restore.py "$payload" combined
           python3 tests/history_qualification/codex_origins.py "$payload"
           python3 tests/history_qualification/archive_batch_and_graph.py "$payload"
+          case "$PLATFORM" in
+            linux-x64) baseline_sha=cf7ef06ea562a85047299236e25a15249fdeb83e0b863abe338ac4b17f7f7de0 ;;
+            macos-arm64) baseline_sha=7e82f3a924e4aae74d3195ee3813ccbbe213d1a48b09f4fb92332d830c11325d ;;
+          esac
+          baseline="$RUNNER_TEMP/ctx-v2.6.0-$PLATFORM"
+          curl --retry 3 -fsSL "https://github.com/ctxrs/ctx/releases/download/v2.6.0/ctx-$PLATFORM" -o "$baseline"
+          printf '%s  %s\n' "$baseline_sha" "$baseline" | shasum -a 256 --check
+          chmod 0755 "$baseline"
+          python3 tests/history_qualification/bilingual_migration.py "$baseline" "$payload"
           (cd candidate-source/dist && shasum -a 256 --check SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -105,7 +114,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ae15821690f60886844560ff8d7ce0c74f083dba
+          ref: b49b33bb423064f3b0acc8e5609bf9decd0a4d90
           persist-credentials: false
       - name: Run combined upstream entry points
         run: |
@@ -115,4 +124,8 @@ jobs:
           cargo test --locked -p ctx --test offline_default codex_dual_source
           cargo test --locked -p ctx-history-capture-composition-qualification --test jsonl_publication claude_queue
           cargo test --locked -p ctx-history-archive
-          cargo test --locked -p ctx-graph-storage
+          cargo test --locked -p ctx-search-text -p ctx-graph-storage \
+            -p ctx-history-index-format -p ctx-history-index -p ctx-history-index-query \
+            -p ctx-history-read-application
+          cargo test --locked -p ctx-graph --test cli
+          cargo test --locked -p ctx --test offline_default schema_upgrade
