@@ -1,9 +1,9 @@
-name: Pi universal skill qualification
+name: Archive preview scaling and Devin live-WAL qualification
 
 on:
   push:
     branches:
-      - ci/pi-universal-skill
+      - ci/archive-preview-and-devin-wal
 
 permissions:
   contents: read
@@ -29,7 +29,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       LZMA_API_STATIC: "1"
       MACOSX_DEPLOYMENT_TARGET: "13.0"
-      CTX_RELEASE_BUILD_SOURCE_COMMIT: 43be4cf2fca5e5532d41f503aae10051ff215cf2
+      CTX_RELEASE_BUILD_SOURCE_COMMIT: 4de074cbb3b1cb6427188fd4f289dfce69a94ae5
       CTX_RELEASE_BUILD_TARGET: ${{ matrix.triple }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -38,7 +38,7 @@ jobs:
       - name: Check out the candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 43be4cf2fca5e5532d41f503aae10051ff215cf2
+          ref: 4de074cbb3b1cb6427188fd4f289dfce69a94ae5
           path: candidate-source
           persist-credentials: false
       - name: Record source and build the native payload
@@ -83,15 +83,22 @@ jobs:
         run: |
           set -euo pipefail
           payload="candidate-source/dist/ctx-$PLATFORM"
-          python3 - "$payload" <<'PYTHON'
+          python3 - "$payload" "candidate-source/tests/fixtures/provider-history/devin/v17/sessions.db" <<'PYTHON'
           import json
           import os
           import pathlib
+          import shutil
+          import sqlite3
           import subprocess
           import sys
           import tempfile
+          import threading
+          import time
 
           binary = pathlib.Path(sys.argv[1]).resolve()
+          devin_fixture = pathlib.Path(sys.argv[2]).resolve()
+
+          # 1. Pi universal default skill fixture
           with tempfile.TemporaryDirectory() as directory:
               root = pathlib.Path(directory)
               home = root / "home"
@@ -104,6 +111,118 @@ jobs:
               assert [r["agent"] for r in json.loads(result)["results"]] == ["universal"], result
               assert (home / ".agents/skills/ctx/SKILL.md").is_file()
               assert not (home / ".pi/agent/skills/ctx").exists()
+
+          # 2. Devin WAL capture (with continuous live WAL writer on Linux) + paginated archive preview
+          with tempfile.TemporaryDirectory() as directory:
+              root = pathlib.Path(directory)
+              home = root / "home"
+              if sys.platform == "darwin":
+                  devin_dir = home / "Library/Application Support/devin/cli"
+              else:
+                  devin_dir = home / ".local/share/devin/cli"
+              devin_dir.mkdir(parents=True)
+              db_path = devin_dir / "sessions.db"
+              shutil.copy2(devin_fixture, db_path)
+
+              conn = sqlite3.connect(str(db_path))
+              conn.execute("PRAGMA journal_mode=WAL")
+              conn.execute("PRAGMA wal_autocheckpoint=0")
+              conn.execute(
+                  "INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) "
+                  "VALUES ('abounding-crest', 31, 30, ?, 1788983600)",
+                  (json.dumps({"message_id": "qual-seed", "role": "user", "content": "devinwalqualoracle"}),),
+              )
+              conn.execute("UPDATE sessions SET main_chain_id = 31 WHERE id = 'abounding-crest'")
+              conn.commit()
+
+              stop = threading.Event()
+              writer_err = []
+
+              def live_writer():
+                  try:
+                      w = sqlite3.connect(str(db_path))
+                      w.execute("PRAGMA journal_mode=WAL")
+                      w.execute("PRAGMA wal_autocheckpoint=0")
+                      nid = 32
+                      while not stop.is_set():
+                          w.execute(
+                              "INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) "
+                              "VALUES ('abounding-crest', ?, ?, ?, ?)",
+                              (nid, nid - 1, json.dumps({"message_id": f"qual-live-{nid}", "role": "user", "content": f"live {nid}"}), 1788983600 + nid),
+                          )
+                          w.execute("UPDATE sessions SET main_chain_id = ? WHERE id = 'abounding-crest'", (nid,))
+                          w.commit()
+                          nid += 1
+                          time.sleep(0.01)
+                      w.close()
+                  except Exception as exc:
+                      writer_err.append(exc)
+
+              thread = None
+              if sys.platform == "linux":
+                  thread = threading.Thread(target=live_writer, daemon=True)
+                  thread.start()
+                  time.sleep(0.05)
+
+              env = {
+                  "HOME": str(home),
+                  "XDG_DATA_HOME": str(home / ".local/share"),
+                  "PATH": os.environ["PATH"],
+                  "CTX_DATA_ROOT": str(home / ".ctx"),
+                  "CTX_ANALYTICS_ENABLED": "false",
+              }
+              try:
+                  subprocess.check_call(
+                      [str(binary), "import", "--provider", "devin", "--format", "json"],
+                      cwd=root, env=env, stdin=subprocess.DEVNULL,
+                  )
+              finally:
+                  stop.set()
+                  if thread is not None:
+                      thread.join(timeout=10)
+                  conn.close()
+              assert not writer_err, writer_err
+
+              search_out = json.loads(subprocess.check_output(
+                  [str(binary), "search", "devinwalqualoracle", "--backend=lexical", "--refresh=off", "--format=json"],
+                  cwd=root, env=env, stdin=subprocess.DEVNULL,
+              ))
+              assert len(search_out["results"]) == 1, search_out
+
+              # Paginated archive export preview across all Devin sessions (limit=1) + empty tail
+              after = None
+              seen = []
+              total_bytes = None
+              generation = None
+              summed_bytes = 0
+              while True:
+                  cmd = [str(binary), "archive", "export", "--origin", "synthetic-qual", "--preview", "--limit", "1", "--format=json"]
+                  if after is not None:
+                      cmd.extend(["--after", after])
+                  out = json.loads(subprocess.check_output(cmd, cwd=root, env=env, stdin=subprocess.DEVNULL))
+                  sel = out["selection"]
+                  assert sel["selection_complete"] is True
+                  if generation is None:
+                      generation = sel["generation_id"]
+                      total_bytes = sel["member_bytes"]
+                  else:
+                      assert sel["generation_id"] == generation
+                      assert sel["member_bytes"] == total_bytes
+                  for conv in sel["conversations"]:
+                      seen.append(conv["core_session_digest"])
+                      summed_bytes += conv["member_bytes"]
+                  after = sel["next_after"]
+                  if after is None:
+                      break
+              assert seen == sorted(seen) and len(seen) == len(set(seen)) and len(seen) >= 3, seen
+              assert summed_bytes == total_bytes, (summed_bytes, total_bytes)
+
+              tail = json.loads(subprocess.check_output(
+                  [str(binary), "archive", "export", "--origin", "synthetic-qual", "--preview", "--limit", "1", "--after", seen[-1], "--format=json"],
+                  cwd=root, env=env, stdin=subprocess.DEVNULL,
+              ))
+              assert tail["selection"]["conversations"] == []
+              assert tail["selection"]["member_bytes"] == total_bytes
           PYTHON
           python3 tests/history_qualification/pi_archive.py combined "$payload"
           python3 tests/history_qualification/claude_restore.py "$payload" combined
@@ -128,7 +247,7 @@ jobs:
 
   checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -136,13 +255,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 43be4cf2fca5e5532d41f503aae10051ff215cf2
+          ref: 4de074cbb3b1cb6427188fd4f289dfce69a94ae5
           persist-credentials: false
       - name: Run combined upstream entry points
         run: |
           cargo fmt --all -- --check
           git diff --check
+          python3 scripts/check-loc.py --root "$PWD"
           cargo test --locked -p ctx-agent-integrations -p ctx-agent-application
+          cargo test --locked -p ctx-history-providers-sqlite-selected
+          cargo test --locked -p ctx-history-capture-composition-qualification --test provider_lifecycle devin
           cargo test --locked -p ctx --test hosted_history_archive
           cargo test --locked -p ctx --test offline_default codex_dual_source
           cargo test --locked -p ctx-history-capture-composition-qualification --test jsonl_publication claude_queue
@@ -153,9 +275,10 @@ jobs:
           cargo build --locked -p ctx --bin ctx
           CARGO_BIN_EXE_ctx="$PWD/target/debug/ctx" cargo test --locked -p ctx-graph --test cli
           cargo test --locked -p ctx --test offline_default schema_upgrade
+          cargo clippy --locked -p ctx-history-providers-sqlite-selected -p ctx-history-index-query \
+            -p ctx-history-index -p ctx-history-archive --all-targets -- -D warnings
 
-
-  upstream:
+  upstream-devin:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -165,25 +288,102 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: d4a25112009a491af8d2897599ffd8ff7491839e
+          ref: 7ce3f9d7efd02618813096e4ba6565abde4d44cb
+          fetch-depth: 0
           persist-credentials: false
-      - name: Verify the regression fails before the fix
+      - name: Verify Devin live-WAL regression fails before the fix
         shell: bash
         run: |
           set -euo pipefail
-          path=crates/ctx-agent-integrations/src/skill/agents.rs
-          git show HEAD^:"$path" > "$path"
-          if cargo test --locked -p ctx-agent-integrations detected_pi_uses_the_universal_default_without_a_duplicate_native_target > "$RUNNER_TEMP/regression.log" 2>&1; then
-            cat "$RUNNER_TEMP/regression.log"
-            echo "Regression unexpectedly passed before the fix"
+          reg=crates/ctx-history-providers-sqlite-selected/src/providers/devin/registration.rs
+          db=crates/ctx-history-providers-sqlite-selected/src/providers/devin/database.rs
+          git show HEAD^:"$reg" > "$reg"
+          python3 - "$db" <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path(sys.argv[1])
+          s = p.read_text()
+          old_imp = """    provider_sources::{
+        retain_sqlite_source_directory_authority, SqliteFailurePhase, SqliteSourceAccessError,
+        SqliteSourceDirectoryAuthority, SqliteSourceEvidence, SqliteSourceProgressError,
+        SqliteSourceReadSnapshot,
+    },"""
+          new_imp = """    provider_sources::{
+        open_root_handle_sqlite_source_snapshot, retain_sqlite_source_directory_authority,
+        SqliteFailurePhase, SqliteSourceAccessError, SqliteSourceDirectoryAuthority,
+        SqliteSourceEvidence, SqliteSourceReadSnapshot,
+    },"""
+          assert old_imp in s
+          s = s.replace(old_imp, new_imp, 1)
+          old_open = """        let snapshot = authority
+            .open_exhaustive_snapshot_with_progress(database_name, |_| {
+                Ok::<(), std::convert::Infallible>(())
+            })
+            .map_err(|error| match error {
+                SqliteSourceProgressError::Source(error) => error,
+                SqliteSourceProgressError::Progress(never)
+                | SqliteSourceProgressError::ProgressAndFinalization { primary: never, .. } => {
+                    match never {}
+                }
+            })?;"""
+          assert old_open in s
+          s = s.replace(old_open, "        let snapshot = open_root_handle_sqlite_source_snapshot(&authority, database_name)?;", 1)
+          s = s.replace(".revalidate_same_object()?", ".revalidate()?")
+          p.write_text(s)
+          PY
+          if cargo test --locked -p ctx-history-providers-sqlite-selected live_wal_writer_and_checkpoint_do_not_abort_devin_snapshot_capture > "$RUNNER_TEMP/devin-reg.log" 2>&1; then
+            cat "$RUNNER_TEMP/devin-reg.log"
+            echo "Devin regression unexpectedly passed before the fix"
             exit 1
           fi
-          cat "$RUNNER_TEMP/regression.log"
-          grep -F 'test skill::selection::tests::detected_pi_uses_the_universal_default_without_a_duplicate_native_target ... FAILED' "$RUNNER_TEMP/regression.log"
-          grep -F '[Universal, Pi]' "$RUNNER_TEMP/regression.log"
-          git restore "$path"
-      - name: Verify the fixed integration and application suites
+          cat "$RUNNER_TEMP/devin-reg.log"
+          grep -F 'live_wal_writer_and_checkpoint_do_not_abort_devin_snapshot_capture ... FAILED' "$RUNNER_TEMP/devin-reg.log"
+          git restore "$reg" "$db"
+      - name: Verify Devin live-WAL fix
         run: |
           cargo fmt --all -- --check
           git diff --check
-          cargo test --locked -p ctx-agent-integrations -p ctx-agent-application
+          python3 scripts/check-loc.py --root "$PWD"
+          cargo test --locked -p ctx-history-providers-sqlite-selected
+          cargo test --locked -p ctx-history-capture-composition-qualification --test provider_lifecycle devin
+          cargo clippy --locked -p ctx-history-providers-sqlite-selected -p ctx-history-capture-composition-qualification --all-targets -- -D warnings
+
+  upstream-archive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 9ea00cf0552d74ceada044a9c66b9493a97dcd6a
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify archive preview scaling regression fails before the fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          plan=crates/ctx-history-archive/src/plan.rs
+          summary=crates/ctx-history-archive/src/plan/summary.rs
+          git show HEAD~2:"$plan" > "$plan"
+          git show HEAD~2:"$summary" > "$summary"
+          if cargo test --locked -p ctx-history-archive preview_pagination_scales_with_page_size_above_max_limit > "$RUNNER_TEMP/archive-reg.log" 2>&1; then
+            cat "$RUNNER_TEMP/archive-reg.log"
+            echo "Archive preview regression unexpectedly passed before the fix"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/archive-reg.log"
+          grep -F 'preview_pagination_scales_with_page_size_above_max_limit ... FAILED' "$RUNNER_TEMP/archive-reg.log"
+          grep -F 'decoded 9450 stored Core records for 500 conversations' "$RUNNER_TEMP/archive-reg.log"
+          git restore "$plan" "$summary"
+      - name: Verify archive preview scaling fix
+        run: |
+          cargo fmt --all -- --check
+          git diff --check
+          python3 scripts/check-loc.py --root "$PWD"
+          cargo test --locked -p ctx-history-archive
+          cargo test --locked -p ctx-history-index-query --lib
+          cargo test --locked -p ctx --test hosted_history_archive
+          cargo clippy --locked -p ctx-history-index-query -p ctx-history-index -p ctx-history-archive --all-targets -- -D warnings
