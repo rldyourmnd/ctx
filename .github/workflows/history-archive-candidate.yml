@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - ci/archive-preview-and-devin-wal
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -116,13 +117,14 @@ jobs:
           with tempfile.TemporaryDirectory() as directory:
               root = pathlib.Path(directory)
               home = root / "home"
-              if sys.platform == "darwin":
-                  devin_dir = home / "Library/Application Support/devin/cli"
-              else:
-                  devin_dir = home / ".local/share/devin/cli"
+              devin_dir = home / ".local/share/devin/cli"
               devin_dir.mkdir(parents=True)
               db_path = devin_dir / "sessions.db"
               shutil.copy2(devin_fixture, db_path)
+
+              data_root = root / "ctx-data"
+              data_root.mkdir(mode=0o700)
+              (data_root / "config.toml").write_text('[indexing]\nmode = "manual"\n', encoding="utf-8")
 
               conn = sqlite3.connect(str(db_path))
               conn.execute("PRAGMA journal_mode=WAL")
@@ -167,13 +169,15 @@ jobs:
               env = {
                   "HOME": str(home),
                   "XDG_DATA_HOME": str(home / ".local/share"),
+                  "XDG_CONFIG_HOME": str(root / "config"),
                   "PATH": os.environ["PATH"],
-                  "CTX_DATA_ROOT": str(home / ".ctx"),
                   "CTX_ANALYTICS_ENABLED": "false",
+                  "CTX_LOCAL_USAGE_ENABLED": "false",
+                  "CTX_UPGRADE_AUTO": "off",
               }
               try:
                   subprocess.check_call(
-                      [str(binary), "import", "--provider", "devin", "--format", "json"],
+                      [str(binary), "--data-root", str(data_root), "import", "--provider", "devin", "--no-blame", "--format=json"],
                       cwd=root, env=env, stdin=subprocess.DEVNULL,
                   )
               finally:
@@ -184,7 +188,7 @@ jobs:
               assert not writer_err, writer_err
 
               search_out = json.loads(subprocess.check_output(
-                  [str(binary), "search", "devinwalqualoracle", "--backend=lexical", "--refresh=off", "--format=json"],
+                  [str(binary), "--data-root", str(data_root), "search", "devinwalqualoracle", "--backend=lexical", "--refresh=off", "--format=json"],
                   cwd=root, env=env, stdin=subprocess.DEVNULL,
               ))
               assert len(search_out["results"]) == 1, search_out
@@ -196,7 +200,7 @@ jobs:
               generation = None
               summed_bytes = 0
               while True:
-                  cmd = [str(binary), "archive", "export", "--origin", "synthetic-qual", "--preview", "--limit", "1", "--format=json"]
+                  cmd = [str(binary), "--data-root", str(data_root), "archive", "export", "--origin", "synthetic-qual", "--preview", "--limit", "1", "--format=json"]
                   if after is not None:
                       cmd.extend(["--after", after])
                   out = json.loads(subprocess.check_output(cmd, cwd=root, env=env, stdin=subprocess.DEVNULL))
@@ -218,7 +222,7 @@ jobs:
               assert summed_bytes == total_bytes, (summed_bytes, total_bytes)
 
               tail = json.loads(subprocess.check_output(
-                  [str(binary), "archive", "export", "--origin", "synthetic-qual", "--preview", "--limit", "1", "--after", seen[-1], "--format=json"],
+                  [str(binary), "--data-root", str(data_root), "archive", "export", "--origin", "synthetic-qual", "--preview", "--limit", "1", "--after", seen[-1], "--format=json"],
                   cwd=root, env=env, stdin=subprocess.DEVNULL,
               ))
               assert tail["selection"]["conversations"] == []
