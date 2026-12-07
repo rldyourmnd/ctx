@@ -1,9 +1,9 @@
-name: History archive candidate
+name: Pi universal skill qualification
 
 on:
   push:
     branches:
-      - ci/history-archive-v2.6.0-bilingual
+      - ci/pi-universal-skill
 
 permissions:
   contents: read
@@ -29,7 +29,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       LZMA_API_STATIC: "1"
       MACOSX_DEPLOYMENT_TARGET: "13.0"
-      CTX_RELEASE_BUILD_SOURCE_COMMIT: ac960fbec2f2effd89313aff490f7ba55476ea63
+      CTX_RELEASE_BUILD_SOURCE_COMMIT: 43be4cf2fca5e5532d41f503aae10051ff215cf2
       CTX_RELEASE_BUILD_TARGET: ${{ matrix.triple }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -38,7 +38,7 @@ jobs:
       - name: Check out the candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ac960fbec2f2effd89313aff490f7ba55476ea63
+          ref: 43be4cf2fca5e5532d41f503aae10051ff215cf2
           path: candidate-source
           persist-credentials: false
       - name: Record source and build the native payload
@@ -83,6 +83,28 @@ jobs:
         run: |
           set -euo pipefail
           payload="candidate-source/dist/ctx-$PLATFORM"
+          python3 - "$payload" <<'PYTHON'
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import sys
+          import tempfile
+
+          binary = pathlib.Path(sys.argv[1]).resolve()
+          with tempfile.TemporaryDirectory() as directory:
+              root = pathlib.Path(directory)
+              home = root / "home"
+              (home / ".pi" / "agent").mkdir(parents=True)
+              env = {"HOME": str(home), "PATH": os.environ["PATH"],
+                     "CTX_DATA_ROOT": str(home / ".ctx"), "CTX_ANALYTICS_ENABLED": "false"}
+              result = subprocess.check_output(
+                  [str(binary), "integrations", "install", "skill", "--format", "json"],
+                  cwd=root, env=env, stdin=subprocess.DEVNULL)
+              assert [r["agent"] for r in json.loads(result)["results"]] == ["universal"], result
+              assert (home / ".agents/skills/ctx/SKILL.md").is_file()
+              assert not (home / ".pi/agent/skills/ctx").exists()
+          PYTHON
           python3 tests/history_qualification/pi_archive.py combined "$payload"
           python3 tests/history_qualification/claude_restore.py "$payload" combined
           python3 tests/history_qualification/codex_origins.py "$payload"
@@ -114,12 +136,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ac960fbec2f2effd89313aff490f7ba55476ea63
+          ref: 43be4cf2fca5e5532d41f503aae10051ff215cf2
           persist-credentials: false
       - name: Run combined upstream entry points
         run: |
           cargo fmt --all -- --check
           git diff --check
+          cargo test --locked -p ctx-agent-integrations -p ctx-agent-application
           cargo test --locked -p ctx --test hosted_history_archive
           cargo test --locked -p ctx --test offline_default codex_dual_source
           cargo test --locked -p ctx-history-capture-composition-qualification --test jsonl_publication claude_queue
@@ -130,3 +153,37 @@ jobs:
           cargo build --locked -p ctx --bin ctx
           CARGO_BIN_EXE_ctx="$PWD/target/debug/ctx" cargo test --locked -p ctx-graph --test cli
           cargo test --locked -p ctx --test offline_default schema_upgrade
+
+
+  upstream:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d4a25112009a491af8d2897599ffd8ff7491839e
+          persist-credentials: false
+      - name: Verify the regression fails before the fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          path=crates/ctx-agent-integrations/src/skill/agents.rs
+          git show HEAD^:"$path" > "$path"
+          if cargo test --locked -p ctx-agent-integrations detected_pi_uses_the_universal_default_without_a_duplicate_native_target > "$RUNNER_TEMP/regression.log" 2>&1; then
+            cat "$RUNNER_TEMP/regression.log"
+            echo "Regression unexpectedly passed before the fix"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/regression.log"
+          grep -F 'test skill::selection::tests::detected_pi_uses_the_universal_default_without_a_duplicate_native_target ... FAILED' "$RUNNER_TEMP/regression.log"
+          grep -F '[Universal, Pi]' "$RUNNER_TEMP/regression.log"
+          git restore "$path"
+      - name: Verify the fixed integration and application suites
+        run: |
+          cargo fmt --all -- --check
+          git diff --check
+          cargo test --locked -p ctx-agent-integrations -p ctx-agent-application
