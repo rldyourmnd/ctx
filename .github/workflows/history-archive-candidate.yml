@@ -298,46 +298,15 @@ jobs:
           reg=crates/ctx-history-providers-sqlite-selected/src/providers/devin/registration.rs
           db=crates/ctx-history-providers-sqlite-selected/src/providers/devin/database.rs
           git show HEAD^:"$reg" > "$reg"
-          python3 - "$db" <<'PY'
-          from pathlib import Path
-          import sys
-          p = Path(sys.argv[1])
-          s = p.read_text()
-          old_imp = """    provider_sources::{
-        retain_sqlite_source_directory_authority, SqliteFailurePhase, SqliteSourceAccessError,
-        SqliteSourceDirectoryAuthority, SqliteSourceEvidence, SqliteSourceProgressError,
-        SqliteSourceReadSnapshot,
-    },"""
-          new_imp = """    provider_sources::{
-        open_root_handle_sqlite_source_snapshot, retain_sqlite_source_directory_authority,
-        SqliteFailurePhase, SqliteSourceAccessError, SqliteSourceDirectoryAuthority,
-        SqliteSourceEvidence, SqliteSourceReadSnapshot,
-    },"""
-          assert old_imp in s
-          s = s.replace(old_imp, new_imp, 1)
-          old_open = """        let snapshot = authority
-            .open_exhaustive_snapshot_with_progress(database_name, |_| {
-                Ok::<(), std::convert::Infallible>(())
-            })
-            .map_err(|error| match error {
-                SqliteSourceProgressError::Source(error) => error,
-                SqliteSourceProgressError::Progress(never)
-                | SqliteSourceProgressError::ProgressAndFinalization { primary: never, .. } => {
-                    match never {}
-                }
-            })?;"""
-          assert old_open in s
-          s = s.replace(old_open, "        let snapshot = open_root_handle_sqlite_source_snapshot(&authority, database_name)?;", 1)
-          s = s.replace(".revalidate_same_object()?", ".revalidate()?")
-          p.write_text(s)
-          PY
-          if cargo test --locked -p ctx-history-providers-sqlite-selected live_wal_writer_and_checkpoint_do_not_abort_devin_snapshot_capture > "$RUNNER_TEMP/devin-reg.log" 2>&1; then
+          git show HEAD^:"$db" > "$db"
+          if cargo test --locked -p ctx-history-capture-composition-qualification --test provider_lifecycle devin_landed_route_captures_cleanly_while_a_live_wal_writer_appends > "$RUNNER_TEMP/devin-reg.log" 2>&1; then
             cat "$RUNNER_TEMP/devin-reg.log"
             echo "Devin regression unexpectedly passed before the fix"
             exit 1
           fi
           cat "$RUNNER_TEMP/devin-reg.log"
-          grep -F 'live_wal_writer_and_checkpoint_do_not_abort_devin_snapshot_capture ... FAILED' "$RUNNER_TEMP/devin-reg.log"
+          grep -F 'devin_landed_route_captures_cleanly_while_a_live_wal_writer_appends ... FAILED' "$RUNNER_TEMP/devin-reg.log"
+          grep -F 'SQLite source file changed while its read snapshot was active' "$RUNNER_TEMP/devin-reg.log"
           git restore "$reg" "$db"
       - name: Verify Devin live-WAL fix
         run: |
